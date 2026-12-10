@@ -17,8 +17,8 @@ namespace SaucerAnts
         private static readonly Rect SettingsButton = new(334, 25, 44, 44),
             BoardSettingsButton = new(334, 10, 44, 44);
         private static readonly Rect SettingsClose = new(304, 265, 44, 44);
-        private static readonly Rect MusicToggle = new(44, 334, 302, 58), SoundToggle = new(44, 402, 302, 58);
-        private static readonly Rect SettingsMenu = new(44, 470, 302, 46);
+        private static readonly Rect MusicToggle = new(44, 334, 302, 58), SoundToggle = new(44, 402, 302, 58),
+            HapticsToggle = new(44, 470, 302, 58), SettingsMenu = new(44, 538, 302, 46);
         private static readonly string[] ToneNames = { "send", "arrival", "denied", "clear", "stuck" };
         private static readonly float[] ToneVolumes = { .62f, .25f, .24f, .36f, .24f };
         private bool settingsOpen;
@@ -53,6 +53,11 @@ namespace SaucerAnts
                 pickupClip ??= Resources.Load<AudioClip>(AudioPath + "pickup");
                 if (pickupClip != null) FeedbackSource().PlayOneShot(pickupClip, .55f);
             }
+            PlayPickupHaptic();
+        }
+
+        private void PlayPickupHaptic()
+        {
 #if UNITY_IOS && !UNITY_EDITOR
             if (!hapticsOff) SaucerAntsPlayPickupHaptic();
 #endif
@@ -94,6 +99,14 @@ namespace SaucerAnts
             musicOff = !musicOff;
             PlayerPrefs.SetInt(MusicOffKey, musicOff ? 1 : 0);
             PlayerPrefs.Save();
+        }
+
+        private void ToggleHaptics()
+        {
+            hapticsOff = !hapticsOff;
+            PlayerPrefs.SetInt(HapticsOffKey, hapticsOff ? 1 : 0);
+            PlayerPrefs.Save();
+            PlayPickupHaptic();
         }
 
         private void UpdateMusic(float delta)
@@ -192,13 +205,14 @@ namespace SaucerAnts
             float alpha = PopupAlpha;
             DrawVeil(MenuNight, .53f * alpha);
             bool inGame = view == GameView.Play;
-            Rect card = new(24, 244, 342, inGame ? 292 : 244);
+            Rect card = new(24, 244, 342, inGame ? 360 : 312);
             RaisedPanel(card, WithAlpha(MenuNight, alpha), WithAlpha(Hex(0x657D72), alpha),
                 WithAlpha(Hex(0xC8B79A), alpha), 22);
             Label(new Rect(46, 265, 245, 44), "Settings", WithAlpha(WarmGold, alpha), 28, true);
             DrawCloseButton(SettingsClose, alpha);
             DrawSettingsToggle(MusicToggle, "Music", !musicOff, alpha);
             DrawSettingsToggle(SoundToggle, "Sound effects", !soundOff, alpha);
+            DrawSettingsToggle(HapticsToggle, "Haptics", !hapticsOff, alpha);
             if (inGame) DrawOutcomeButton(SettingsMenu, "Main menu", false, alpha);
         }
 

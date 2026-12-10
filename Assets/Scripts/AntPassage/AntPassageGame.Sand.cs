@@ -25,10 +25,12 @@ namespace SaucerAnts
         {
             internal readonly Vector2 Point;
             internal readonly PictureTile[] Tiles;
+            internal readonly Color Ink;
 
-            internal PixelLoad(PictureTile[] tiles)
+            internal PixelLoad(PictureTile[] tiles, Color ink)
             {
                 Tiles = tiles;
+                Ink = ink;
                 Vector2 center = Vector2.zero;
                 foreach (PictureTile tile in tiles) center += tile.Point;
                 Point = center / tiles.Length;
@@ -75,8 +77,9 @@ namespace SaucerAnts
         }
 
         private const int ArtSize = 128, PixelCount = ArtSize * ArtSize;
-        private const int PictureResolution = ArtSize * 2;
-        private const float SandDisplaySize = 168;
+        private const int PictureScale = 2, PictureResolution = ArtSize * PictureScale;
+        private const int ShrewSpecimen = 9;
+        private const float MaxPictureSize = 270;
         private static readonly Vector2 SandCenter = new(195, 186 + BoardTopShift);
         private static readonly int[] Adjacent = { -1, 1, -ArtSize, ArtSize, -ArtSize - 1, -ArtSize + 1, ArtSize - 1, ArtSize + 1 };
         private static readonly SpecimenAtlas[] SpecimenAtlases =
@@ -90,15 +93,18 @@ namespace SaucerAnts
         };
         private PixelLoad[][] animalGrains;
         private GrainLayers[] animalLayers;
-        private Texture2D[] animalPreviews, mutedAnimalPreviews, specimenSources;
+        private Rect[] animalPictureFrames;
+        private Texture2D[] animalPreviews, mutedAnimalPreviews;
         private PreviewReveal[] animalPreviewReveals;
-        private Texture2D activePicture, animalRevealTexture;
+        private Texture2D activePicture, animalRevealTexture, specimenSource;
+        private string specimenResource;
         private Color32[] activePicturePixels;
         private int activePictureLevel = -1;
         private int animalRevealLevel = -1, animalRevealOutline, animalRevealFilled;
         private float animalRevealProgress;
         private const float PreviewOutlineEnd = .20f;
         private ulong activePictureRemaining;
+        private readonly int[] activePictureBites = new int[TotalHealth];
         private const float GrainRevealTime = .46f;
         private readonly float[] grainRevealedUntil = new float[TotalHealth];
 
@@ -109,23 +115,30 @@ namespace SaucerAnts
                     grainRevealedUntil[grain] = animationTime + GrainRevealTime;
         }
 
-        private void DrawAnimalTiles(ulong remaining, ulong previewTiles)
+        private void DrawAnimalTiles(ulong remaining, ulong previewTiles, float previewStrength = 1)
         {
             EnsureFigure(puzzle.Level);
-            Texture(Centered(SandCenter, SandDisplaySize, SandDisplaySize), VisiblePicture(puzzle.Level, remaining));
+            Rect frame = animalPictureFrames[puzzle.Level];
+            Texture2D picture = VisiblePicture(puzzle.Level, remaining);
+            Rect shadow = frame;
+            shadow.position += new Vector2(1, 2.5f);
+            GUI.DrawTexture(shadow, picture, ScaleMode.StretchToFill, true, 0, WithAlpha(Hex(0x4B3A2C), .20f), 0, 0);
+            Texture(frame, picture);
             PixelLoad[] loads = animalGrains[puzzle.Level];
             for (int index = 0; index < loads.Length; index++)
             {
                 ulong bit = 1UL << index;
-                if ((remaining & bit) == 0) continue;
+                bool partiallyEaten = activePictureLevel == puzzle.Level && activePictureBites[index] > 0;
+                if ((remaining & bit) == 0 || partiallyEaten) continue;
                 float reveal = Mathf.Clamp01((grainRevealedUntil[index] - animationTime) / GrainRevealTime);
                 float glint = Mathf.Min(1, (1 - reveal) * 11) * reveal * reveal;
-                if ((previewTiles & bit) != 0) glint = Mathf.Max(glint, .78f + .17f * Mathf.Sin(animationTime * 8));
+                if ((previewTiles & bit) != 0)
+                    glint = Mathf.Max(glint, previewStrength * (.78f + .17f * Mathf.Sin(animationTime * 8)));
                 if (glint <= 0) continue;
-                Color highlight = WithAlpha(Hex(0xFFF2CB), glint);
+                Color highlight = WithAlpha(Color.Lerp(loads[index].Ink, Hex(0xFFF7DF), .52f), glint);
                 foreach (PictureTile tile in loads[index].Tiles)
                 {
-                    float size = SandDisplaySize * tile.Bounds.width;
+                    float size = frame.width * tile.Bounds.width;
                     Stroke(Centered(tile.Point, size - .6f, size - .6f), highlight, 1);
                 }
             }
@@ -135,70 +148,94 @@ namespace SaucerAnts
         {
             ulong full = AntPassageLevels.Get(level).FullFigure;
             Texture2D preview = animalPreviews[level];
-            if (remaining == full) return preview;
-            if (activePicture == null) activePicture = MakePictureTexture();
-            bool restart = (remaining & ~activePictureRemaining) != 0;
-            if (activePictureLevel != level || restart)
+            bool showBites = puzzle?.Level == level && walks.Count > 0;
+            if (remaining == full && (!showBites || !walks.Exists(walk => walk.BitesEaten > 0)))
+            {
+                ResetPictureProgress();
+                return preview;
+            }
+
+            activePicture ??= MakePictureTexture();
+            bool dirty = activePictureLevel != level || (remaining & ~activePictureRemaining) != 0;
+            if (dirty)
             {
                 activePictureLevel = level;
                 activePictureRemaining = full;
-                activePicturePixels = preview.GetPixels32();
+                activePicturePixels ??= new Color32[PictureResolution * PictureResolution];
+                preview.GetRawTextureData<Color32>().CopyTo(activePicturePixels);
+                Array.Clear(activePictureBites, 0, activePictureBites.Length);
             }
 
             ulong removed = activePictureRemaining & ~remaining;
-            if (removed == 0) return activePicture;
             PixelLoad[] loads = animalGrains[level];
-            for (int index = 0; index < loads.Length; index++)
+            if (removed != 0)
             {
-                if ((removed & (1UL << index)) == 0) continue;
-                foreach (PictureTile tile in loads[index].Tiles)
+                for (int index = 0; index < loads.Length; index++)
                 {
-                    int x = Mathf.RoundToInt(tile.Bounds.x * PictureResolution);
-                    int y = Mathf.RoundToInt((1 - tile.Bounds.yMax) * PictureResolution);
-                    int size = Mathf.RoundToInt(tile.Bounds.width * PictureResolution);
-                    for (int row = y; row < y + size; row++)
-                        Array.Clear(activePicturePixels, row * PictureResolution + x, size);
+                    if ((removed & (1UL << index)) == 0) continue;
+                    foreach (PictureTile tile in loads[index].Tiles) ErasePictureTile(tile);
                 }
+                dirty = true;
             }
-            activePicture.SetPixels32(activePicturePixels);
-            activePicture.Apply(false, false);
+
+            if (showBites)
+                foreach (GrainWalk walk in walks)
+                {
+                    int index = walk.Contact.Grain;
+                    if ((remaining & (1UL << index)) == 0 || walk.BitesEaten <= activePictureBites[index]) continue;
+                    PictureTile[] tiles = loads[index].Tiles;
+                    for (int bite = activePictureBites[index]; bite < walk.BitesEaten; bite++)
+                        ErasePictureTile(tiles[walk.Bites[bite].TileIndex]);
+                    activePictureBites[index] = walk.BitesEaten;
+                    dirty = true;
+                }
+
+            if (dirty)
+            {
+                activePicture.SetPixels32(activePicturePixels);
+                activePicture.Apply(false, false);
+            }
             activePictureRemaining = remaining;
             return activePicture;
         }
 
-        private void DrawCarriedPixels(int loadIndex, Vector2 mouth, float progress, float alpha,
-            float bottomClip = float.PositiveInfinity, float brightness = 1, float depthScale = 1)
+        private void ResetPictureProgress() => activePictureLevel = -1;
+
+        private void ErasePictureTile(PictureTile tile)
         {
-            if (alpha <= 0) return;
-            PictureTile[] tiles = animalGrains[puzzle.Level][loadIndex].Tiles;
-            int columns = Mathf.CeilToInt(Mathf.Sqrt(tiles.Length));
-            int rows = (tiles.Length + columns - 1) / columns;
-            float width = SandDisplaySize * tiles[0].Bounds.width;
-            float carryScale = Mathf.Min(.79f, 9.2f / (columns * width)) * depthScale;
-            float spacing = width * carryScale * .78f;
+            int x = Mathf.RoundToInt(tile.Bounds.x * PictureResolution);
+            int y = Mathf.RoundToInt((1 - tile.Bounds.yMax) * PictureResolution);
+            int size = Mathf.RoundToInt(tile.Bounds.width * PictureResolution);
+            for (int row = y; row < y + size; row++)
+                Array.Clear(activePicturePixels, row * PictureResolution + x, size);
+        }
+
+        private void DrawPictureBiteCue(int grainIndex, int tileIndex, float strength)
+        {
+            PixelLoad load = animalGrains[puzzle.Level][grainIndex];
+            PictureTile tile = load.Tiles[tileIndex];
+            float size = animalPictureFrames[puzzle.Level].width * tile.Bounds.width + 1.65f;
+            Rect outline = Centered(tile.Point, size, size);
+            Color shade = Color.Lerp(load.Ink, Hex(0x6C482B), .36f);
+            Color shine = Color.Lerp(load.Ink, Hex(0xFFF1BD), .62f);
+            Stroke(Centered(tile.Point, size + 1.7f, size + 1.7f), WithAlpha(shade, strength * .78f), 2);
+            PanelRect(outline, WithAlpha(shine, strength * .29f), 1);
+            Stroke(outline, WithAlpha(shine, strength), 1.5f);
+        }
+
+        private void DrawBittenTile(int grainIndex, int tileIndex, Vector2 mouth, float progress)
+        {
+            float pull = Ease(progress);
+            if (pull >= 1) return;
+            PictureTile tile = animalGrains[puzzle.Level][grainIndex].Tiles[tileIndex];
+            float width = animalPictureFrames[puzzle.Level].width * tile.Bounds.width;
+            float size = width * (1 - pull);
+            Vector2 point = Vector2.Lerp(tile.Point, mouth, pull);
+            Rect bounds = tile.Bounds;
+            Rect uv = new(bounds.x, 1 - bounds.yMax, bounds.width, bounds.height);
             Color tint = GUI.color;
-            GUI.color = new Color(brightness, brightness, brightness, alpha);
-            for (int i = 0; i < tiles.Length; i++)
-            {
-                PictureTile tile = tiles[i];
-                Vector2 offset = new((i % columns - (columns - 1) * .5f) * spacing,
-                    (i / columns - (rows - 1) * .5f) * spacing);
-                float delay = Mathf.Clamp01(Vector2.Distance(tile.Point, mouth) / (width * 4)) * .38f;
-                float pull = Ease(Mathf.InverseLerp(delay, 1, progress));
-                Vector2 point = Vector2.Lerp(tile.Point, mouth + offset, pull);
-                point.y -= 4 * Mathf.Sin(pull * Mathf.PI);
-                float size = width * Mathf.Lerp(1, carryScale, pull);
-                Rect bounds = tile.Bounds;
-                Rect uv = new(bounds.x, 1 - bounds.yMax, bounds.width, bounds.height);
-                Rect frame = Centered(point, size, size);
-                float visibleHeight = Mathf.Min(frame.height, bottomClip - frame.y);
-                if (visibleHeight <= 0) continue;
-                float hidden = 1 - visibleHeight / frame.height;
-                uv.y += uv.height * hidden;
-                uv.height *= 1 - hidden;
-                frame.height = visibleHeight;
-                GUI.DrawTextureWithTexCoords(frame, tile.Art, uv);
-            }
+            GUI.color = WithAlpha(tint, tint.a * (1 - pull));
+            GUI.DrawTextureWithTexCoords(Centered(point, size, size), tile.Art, uv);
             GUI.color = tint;
         }
 
@@ -207,10 +244,10 @@ namespace SaucerAnts
             if (animalGrains != null) return;
             animalGrains = new PixelLoad[LevelCount][];
             animalLayers = new GrainLayers[LevelCount];
+            animalPictureFrames = new Rect[LevelCount];
             animalPreviews = new Texture2D[LevelCount];
             mutedAnimalPreviews = new Texture2D[LevelCount];
             animalPreviewReveals = new PreviewReveal[LevelCount];
-            specimenSources = new Texture2D[SpecimenAtlases.Length];
         }
 
         private void DrawMutedAnimalPreview(int level, Vector2 center, float size, float alpha)
@@ -257,6 +294,7 @@ namespace SaucerAnts
             }
             animalRevealProgress = progress;
 
+            var art = animalPreviews[level].GetRawTextureData<Color32>();
             int outline = Mathf.Min(reveal.OutlineCount, Mathf.FloorToInt(progress / PreviewOutlineEnd * reveal.OutlineCount));
             Color32 trace = new(171, 130, 75, 157);
             for (; animalRevealOutline < outline; animalRevealOutline++)
@@ -264,11 +302,14 @@ namespace SaucerAnts
                 int offset = reveal.Tiles[animalRevealOutline].Offset;
                 for (int y = 0; y < reveal.TileSize; y++)
                     for (int x = 0; x < reveal.TileSize; x++)
-                        pixels[offset + y * PictureResolution + x] = trace;
+                    {
+                        int pixel = offset + y * PictureResolution + x;
+                        trace.a = (byte)((art[pixel].a * 157 + 127) / 255);
+                        pixels[pixel] = trace;
+                    }
                 changed = true;
             }
 
-            var art = animalPreviews[level].GetRawTextureData<Color32>();
             for (; animalRevealFilled < reveal.Tiles.Length && reveal.Tiles[animalRevealFilled].FillAt <= progress; animalRevealFilled++)
             {
                 int offset = reveal.Tiles[animalRevealFilled].Offset;
@@ -333,20 +374,28 @@ namespace SaucerAnts
             PrepareSandArt();
             if (animalGrains[level] != null) return;
             var definition = AntPassageLevels.Get(level);
-            Color[] samples = RenderAnimalModel(definition.Specimen, out Vector2[] eyes);
-            List<int> silhouette = samples == null ? null : FindMainSilhouette(samples);
+            Color32[] painting = ReadSpecimenArt(definition.Specimen);
+            List<int> silhouette = painting == null ? null : FindMainSilhouette(PaintingSilhouette(painting));
+            Color[] fallback = null;
             if (silhouette == null || silhouette.Count < definition.TotalGrains)
             {
-                samples = ReadSpecimenArt(definition.Specimen);
-                silhouette = FindMainSilhouette(samples);
-                eyes = null;
+                fallback = RenderAnimalModel(definition.Specimen, out _);
+                silhouette = fallback == null ? null : FindMainSilhouette(fallback);
+                painting = null;
             }
-            animalGrains[level] = BuildFigure(samples, silhouette, eyes, definition, AntPassageLevels.AnimalOutline(level),
-                out animalLayers[level], out animalPreviews[level]);
+            if (silhouette == null || silhouette.Count < definition.TotalGrains)
+                throw new InvalidOperationException($"The animal for level {level + 1} has no usable illustration.");
+            animalGrains[level] = BuildFigure(painting, fallback, silhouette, definition, AntPassageLevels.AnimalOutline(level),
+                out animalLayers[level], out animalPreviews[level], out animalPictureFrames[level]);
         }
 
-        private Color[] ReadSpecimenArt(int tile)
+        private Color32[] ReadSpecimenArt(int tile)
         {
+            if (tile == ShrewSpecimen)
+            {
+                Texture2D shrew = SpecimenSource("painted-shrew");
+                if (shrew != null) return ReadFigure(shrew, 0, 1, 1, cutout: true);
+            }
             int index = 0;
             while (tile >= SpecimenAtlases[index].Count)
             {
@@ -354,8 +403,17 @@ namespace SaucerAnts
                 index++;
             }
             SpecimenAtlas atlas = SpecimenAtlases[index];
-            Texture2D source = specimenSources[index] ??= LoadInterfaceTexture(atlas.Resource, readable: true);
-            return ReadFigure(source, tile, atlas.Columns, atlas.Rows);
+            Texture2D source = SpecimenSource(atlas.Resource);
+            return source == null ? null : ReadFigure(source, tile, atlas.Columns, atlas.Rows, cutout: false);
+        }
+
+        private Texture2D SpecimenSource(string resource)
+        {
+            if (resource == specimenResource) return specimenSource;
+            Release(specimenSource);
+            specimenResource = resource;
+            specimenSource = LoadInterfaceTexture(resource, readable: true);
+            return specimenSource;
         }
 
         private void ReleaseSandArt()
@@ -363,26 +421,30 @@ namespace SaucerAnts
             if (animalGrains == null) return;
             foreach (Texture2D preview in animalPreviews) Release(preview);
             foreach (Texture2D preview in mutedAnimalPreviews) Release(preview);
-            foreach (Texture2D source in specimenSources) Release(source);
             Release(activePicture);
             Release(animalRevealTexture);
+            Release(specimenSource);
             activePicture = null;
             animalRevealTexture = null;
             animalRevealLevel = -1;
             activePicturePixels = null;
             activePictureLevel = -1;
-            specimenSources = null;
+            specimenSource = null;
+            specimenResource = null;
             animalGrains = null;
             animalLayers = null;
+            animalPictureFrames = null;
             animalPreviews = null;
             mutedAnimalPreviews = null;
             animalPreviewReveals = null;
         }
 
-        private static PixelLoad[] BuildFigure(Color[] samples, List<int> silhouette, Vector2[] eyes, AntPassageLevels.Definition definition,
-            AntPassageLevels.Outline outline, out GrainLayers layers, out Texture2D preview)
+        private static PixelLoad[] BuildFigure(Color32[] painting, Color[] fallback, List<int> silhouette,
+            AntPassageLevels.Definition definition, AntPassageLevels.Outline outline, out GrainLayers layers,
+            out Texture2D preview, out Rect pictureFrame)
         {
-            PixelCell[] cells = BuildPixelLayout(samples, silhouette, definition, outline, out int[] owners);
+            PixelCell[] cells = BuildPixelLayout(silhouette, definition, outline, out int[] owners);
+            pictureFrame = FitPictureFrame(cells);
             var byLoad = new List<PictureTile>[definition.TotalGrains];
             var ink = new Color[definition.TotalGrains];
             for (int color = 0; color < definition.ColorCapacity.Length; color++)
@@ -395,26 +457,46 @@ namespace SaucerAnts
                 }
             }
 
-            bool[] eyeTiles = MarkEyeTiles(eyes, cells);
             var atlasPixels = new Color32[PictureResolution * PictureResolution];
+            float tint = definition.Specimen == ShrewSpecimen ? .31f
+                : Mathf.Lerp(.46f, .67f, Mathf.InverseLerp(3, AntColors.Length, definition.ColorCapacity.Length));
             preview = MakePictureTexture();
             for (int i = 0; i < cells.Length; i++)
             {
                 PixelCell cell = cells[i];
-                PaintSquare(cell, ink[cell.Load], eyeTiles[i], atlasPixels);
+                PaintTile(cell.Frame, ink[cell.Load], tint, painting, fallback, atlasPixels);
                 const float unit = 1f / ArtSize;
                 RectInt frame = cell.Frame;
                 Rect bounds = new(frame.x * unit, (ArtSize - frame.yMax) * unit, frame.width * unit, frame.height * unit);
-                Vector2 center = SandCenter + (bounds.center - new Vector2(.5f, .5f)) * SandDisplaySize;
+                Vector2 center = pictureFrame.position + bounds.center * pictureFrame.width;
                 byLoad[cell.Load].Add(new PictureTile(center, preview, bounds));
             }
             preview.SetPixels32(atlasPixels);
             preview.Apply(false, false);
 
             var figure = new PixelLoad[byLoad.Length];
-            for (int i = 0; i < byLoad.Length; i++) figure[i] = new PixelLoad(byLoad[i].ToArray());
+            for (int i = 0; i < byLoad.Length; i++) figure[i] = new PixelLoad(byLoad[i].ToArray(), ink[i]);
             layers = new GrainLayers(owners, ArtSize, definition);
             return figure;
+        }
+
+        private static Rect FitPictureFrame(PixelCell[] cells)
+        {
+            RectInt first = cells[0].Frame;
+            int left = first.xMin, right = first.xMax, bottom = first.yMin, top = first.yMax;
+            foreach (PixelCell cell in cells)
+            {
+                left = Mathf.Min(left, cell.Frame.xMin);
+                right = Mathf.Max(right, cell.Frame.xMax);
+                bottom = Mathf.Min(bottom, cell.Frame.yMin);
+                top = Mathf.Max(top, cell.Frame.yMax);
+            }
+
+            // Leave room for the label above and the ant's run-up to the hole below.
+            float halfHeight = Mathf.Min(SandCenter.y - (ArenaTop + 34), CollectionHoleFrame.yMin - 20 - SandCenter.y);
+            float size = Mathf.Min(MaxPictureSize, halfHeight * 2 * ArtSize / (top - bottom));
+            Vector2 centerInArt = new((left + right) * .5f / ArtSize, 1 - (bottom + top) * .5f / ArtSize);
+            return new Rect(SandCenter - centerInArt * size, Vector2.one * size);
         }
 
         private static Texture2D MakePictureTexture() => new(PictureResolution, PictureResolution, TextureFormat.RGBA32, false)
@@ -424,75 +506,98 @@ namespace SaucerAnts
             filterMode = FilterMode.Bilinear
         };
 
-        private static bool[] MarkEyeTiles(Vector2[] eyes, PixelCell[] cells)
+        private static void PaintTile(RectInt frame, Color ink, float tint, Color32[] painting, Color[] fallback, Color32[] atlasPixels)
         {
-            var marks = new bool[cells.Length];
-            if (eyes == null) return marks;
-            foreach (Vector2 eye in eyes)
-            {
-                int closest = -1;
-                float distance = float.PositiveInfinity;
-                for (int i = 0; i < cells.Length; i++)
-                {
-                    float candidate = (cells[i].Frame.center - eye).sqrMagnitude;
-                    if (candidate >= distance) continue;
-                    distance = candidate;
-                    closest = i;
-                }
-                if (closest >= 0 && distance <= cells[closest].Frame.width * cells[closest].Frame.width) marks[closest] = true;
-            }
-            return marks;
-        }
-
-        private static void PaintSquare(PixelCell cell, Color ink, bool eye, Color32[] atlasPixels)
-        {
-            float light = Mathf.Lerp(cell.Sample.grayscale, cell.Sample.maxColorComponent, .25f);
-            float shade = Mathf.Clamp01(Mathf.Lerp(.20f, 1, Mathf.InverseLerp(.04f, .83f, light)) + cell.Detail * .15f);
-            Color darkest = Color.Lerp(ink, Hex(0x241A23), .75f);
-            Color face = Color.Lerp(darkest, ink, shade);
-            float highlight = Mathf.InverseLerp(.68f, .98f, light);
             Color cream = Hex(0xFFF3D9);
-            face = Color.Lerp(face, cream, .40f * highlight);
-            if (eye) face = Color.Lerp(face, Hex(0x201B27), .9f);
-            Color lightEdge = Color.Lerp(face, cream, .25f);
-            Color darkEdge = Color.Lerp(face, darkest, .53f);
-            int scale = PictureResolution / ArtSize;
-            int size = cell.Frame.width * scale;
-            int left = cell.Frame.x * scale, bottom = cell.Frame.y * scale;
+            Color dark = Color.Lerp(ink, Hex(0x261E20), .90f);
+            int size = frame.width * PictureScale;
+            int left = frame.x * PictureScale, bottom = frame.y * PictureScale;
             for (int y = 0; y < size; y++)
                 for (int x = 0; x < size; x++)
                 {
-                    Color surface = face;
-                    if (x == size - 1 || y == 0) surface = darkEdge;
-                    else if (x == 0 || y == size - 1) surface = lightEdge;
-                    else if (x == 1 && y == size - 2) surface = Color.Lerp(lightEdge, cream, eye ? .60f : .30f);
-                    surface.a = 1;
-                    atlasPixels[(bottom + y) * PictureResolution + left + x] = surface;
+                    int px = left + x, py = bottom + y;
+                    int index = py * PictureResolution + px;
+                    Color source = painting == null ? fallback[py / PictureScale * ArtSize + px / PictureScale] : (Color)painting[index];
+                    if (source.a <= 0) continue;
+
+                    // Keep the painting's local value and fine detail within the assigned collection color.
+                    float light = Mathf.Lerp(source.grayscale, source.maxColorComponent, .18f);
+                    Color tone = Color.Lerp(dark, ink, Mathf.InverseLerp(.015f, .72f, light));
+                    tone = Color.Lerp(tone, cream, Mathf.InverseLerp(.60f, 1, light) * .62f);
+                    float colorAmount = tint * Mathf.Lerp(.35f, 1, Mathf.InverseLerp(.10f, .32f, light));
+                    Color surface = Color.Lerp(source, tone, colorAmount);
+                    if (x == 0 || y == size - 1) surface = Color.Lerp(surface, cream, .10f);
+                    surface.a = source.a;
+                    atlasPixels[index] = surface;
                 }
         }
 
-        private static Color[] ReadFigure(Texture2D source, int tile, int columns, int rows)
+        private static Color32[] ReadFigure(Texture2D source, int tile, int columns, int rows, bool cutout)
         {
-            var pixels = new Color[PixelCount];
-            const int inset = 3;
-            float size = ArtSize - inset * 2f;
-            for (int y = inset; y < ArtSize - inset; y++)
-                for (int x = inset; x < ArtSize - inset; x++)
+            var pixels = new Color32[PictureResolution * PictureResolution];
+            const int inset = 3 * PictureScale;
+            float size = PictureResolution - inset * 2f;
+            for (int y = inset; y < PictureResolution - inset; y++)
+                for (int x = inset; x < PictureResolution - inset; x++)
                 {
                     float column = Mathf.Lerp(.004f, .996f, (x - inset + .5f) / size);
                     float row = (y - inset + .5f) / size;
-                    Color pixel = source.GetPixelBilinear((tile % columns + column) / columns,
+                    pixels[y * PictureResolution + x] = source.GetPixelBilinear((tile % columns + column) / columns,
                         (rows - 1 - tile / columns + row) / rows);
-                    float low = Mathf.Min(pixel.r, Mathf.Min(pixel.g, pixel.b));
-                    float high = Mathf.Max(pixel.r, Mathf.Max(pixel.g, pixel.b));
-                    // The light matte around the specimens is outside the animal.
-                    float matte = Mathf.InverseLerp(.98f, .85f, low) + Mathf.InverseLerp(.05f, .14f, high - low);
-                    pixel.a *= Mathf.Clamp01(matte);
-                    pixels[y * ArtSize + x] = pixel;
                 }
+            if (!cutout) RemoveExteriorMatte(pixels);
             return pixels;
         }
 
+        private static void RemoveExteriorMatte(Color32[] pixels)
+        {
+            // Walk in from the paper edge. Pale features inside the silhouette keep their original color and alpha.
+            var seen = new bool[pixels.Length];
+            var outside = new Queue<int>();
+            Visit(0);
+            while (outside.Count > 0)
+            {
+                int pixel = outside.Dequeue();
+                int x = pixel % PictureResolution;
+                if (x > 0) Visit(pixel - 1);
+                if (x < PictureResolution - 1) Visit(pixel + 1);
+                if (pixel >= PictureResolution) Visit(pixel - PictureResolution);
+                if (pixel < pixels.Length - PictureResolution) Visit(pixel + PictureResolution);
+            }
+
+            void Visit(int index)
+            {
+                if (seen[index]) return;
+                seen[index] = true;
+                Color32 pixel = pixels[index];
+                if (pixel.a == 0)
+                {
+                    outside.Enqueue(index);
+                    return;
+                }
+                int low = Mathf.Min(pixel.r, Mathf.Min(pixel.g, pixel.b));
+                int high = Mathf.Max(pixel.r, Mathf.Max(pixel.g, pixel.b));
+                float ink = Mathf.Clamp01(Mathf.InverseLerp(250, 210, low) + Mathf.InverseLerp(12, 37, high - low));
+                float alpha = ink * pixel.a;
+                pixel.a = (byte)Mathf.RoundToInt(alpha);
+                pixels[index] = pixel;
+                if (alpha < .60f * 255) outside.Enqueue(index);
+            }
+        }
+
+        private static Color[] PaintingSilhouette(Color32[] painting)
+        {
+            var samples = new Color[PixelCount];
+            for (int y = 0; y < ArtSize; y++)
+                for (int x = 0; x < ArtSize; x++)
+                {
+                    int p = (y * PictureResolution + x) * PictureScale;
+                    float alpha = (painting[p].a + painting[p + 1].a +
+                        painting[p + PictureResolution].a + painting[p + PictureResolution + 1].a) / (4f * 255);
+                    samples[y * ArtSize + x].a = alpha;
+                }
+            return samples;
+        }
         private static List<int> FindMainSilhouette(Color[] samples)
         {
             var seen = new bool[PixelCount];
@@ -521,10 +626,7 @@ namespace SaucerAnts
             return largest;
         }
 
-        private static Vector2 PixelPoint(int pixel) => new(pixel % ArtSize + .5f - ArtSize * .5f,
-            ArtSize * .5f - pixel / ArtSize - .5f);
-
-        private static Vector2 FigurePoint(int pixel) => SandCenter + PixelPoint(pixel) * (SandDisplaySize / ArtSize);
-
+        private static Vector2 FigurePoint(int pixel, Rect frame) => frame.position + new Vector2(pixel % ArtSize + .5f,
+            ArtSize - pixel / ArtSize - .5f) * (frame.width / ArtSize);
     }
 }

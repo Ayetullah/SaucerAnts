@@ -1,4 +1,5 @@
 using UnityEngine;
+using static SaucerAnts.AntPassagePuzzle;
 
 namespace SaucerAnts
 {
@@ -7,20 +8,149 @@ namespace SaucerAnts
         private const string GuideSeenKey = "AntPassage.GuideSeen.v1";
         private static readonly Rect PauseClose = new(302, 247, 44, 44),
             PauseRestart = new(48, 368, 294, 46), PauseMenu = new(48, 426, 294, 46),
-            RestartConfirmClose = new(302, 270, 44, 44), RestartConfirmPrimary = new(46, 409, 298, 50),
-            GuideContinue = new(24, 675, 342, 56);
+            RestartConfirmClose = new(302, 270, 44, 44), RestartConfirmPrimary = new(46, 409, 298, 50);
+        private enum BoardGuideStep { Send, Deliver, Eat, Home }
         private bool guideSeen, restartConfirmationOpen;
-        private float restartConfirmationTime;
-        private int guideLevel;
-        private float GuideButtonOpacity => Ease((viewTime - .82f) / .18f);
-        private bool GuideReady => GuideButtonOpacity >= .78f;
+        private float restartConfirmationTime, guideStepAt, guideCompletedAt;
+        private BoardGuideStep guideStep;
+        private DispatchMotion guideFlight;
+        private GrainWalk guideWalk;
+        private bool GuideLevelActive => playSession && view == GameView.Play && puzzle.Level == 0;
+        private float BoardGuideOpacity => !GuideLevelActive || !CanUseBoard ? 0 : guideSeen
+            ? 1 - Ease((animationTime - guideCompletedAt) / .24f) : Ease((animationTime - guideStepAt) / .18f);
 
-        private void FinishGuide()
+        private void ResetBoardGuide()
         {
+            guideStep = BoardGuideStep.Send;
+            guideStepAt = BoardEntryFade;
+            guideCompletedAt = float.NegativeInfinity;
+            guideFlight = null;
+            guideWalk = null;
+        }
+
+        private void BeginBoardGuideDispatch(DispatchMotion dispatch)
+        {
+            if (!GuideLevelActive || guideSeen || guideStep != BoardGuideStep.Send) return;
+            guideFlight = dispatch;
+            SetBoardGuideStep(BoardGuideStep.Deliver);
+        }
+
+        private void SetBoardGuideStep(BoardGuideStep step)
+        {
+            guideStep = step;
+            guideStepAt = animationTime;
+        }
+
+        private void AdvanceBoardGuide()
+        {
+            if (!GuideLevelActive || guideSeen) return;
+            if (guideStep == BoardGuideStep.Deliver)
+            {
+                foreach (GrainWalk walk in walks)
+                {
+                    if (walk.Ant.Color != guideFlight.Color || walk.Ant.Slot != guideFlight.Slot) continue;
+                    guideWalk = walk;
+                    break;
+                }
+                if (guideWalk != null) SetBoardGuideStep(BoardGuideStep.Eat);
+                else if (!flights.Contains(guideFlight))
+                {
+                    guideFlight = null;
+                    SetBoardGuideStep(BoardGuideStep.Send);
+                }
+            }
+            if (guideStep == BoardGuideStep.Send && walks.Count > 0)
+            {
+                guideWalk = walks[0];
+                SetBoardGuideStep(BoardGuideStep.Eat);
+            }
+            if (guideStep == BoardGuideStep.Eat && animationTime >= guideWalk.ReturnAt)
+                SetBoardGuideStep(BoardGuideStep.Home);
+            if (guideStep != BoardGuideStep.Home || animationTime < guideWalk.FinishedAt) return;
+
             guideSeen = true;
+            guideCompletedAt = animationTime;
+            guideFlight = null;
+            guideWalk = null;
             PlayerPrefs.SetInt(GuideSeenKey, 1);
             PlayerPrefs.Save();
-            OpenLevel(guideLevel);
+        }
+
+        private int BoardGuideHint(out ulong grains, out float strength)
+        {
+            grains = 0;
+            strength = 0;
+            if (guideSeen || guideStep != BoardGuideStep.Send || pointerHeld || BoardGuideOpacity <= 0) return -1;
+
+            EnsureFigure(puzzle.Level);
+            int fallback = -1;
+            for (int exit = 0; exit < ExitCount; exit++)
+            {
+                if (!puzzle.CanSend(exit)) continue;
+                if (fallback < 0) fallback = exit;
+                grains = animalLayers[puzzle.Level].PreviewContacts(puzzle.RemainingGrains, exit, reservedGrains, 0, 1);
+                if (grains == 0) continue;
+                fallback = exit;
+                break;
+            }
+            float pulse = Mathf.Sin(Mathf.Repeat((animationTime - guideStepAt) / 1.45f, 1) * Mathf.PI);
+            strength = BoardGuideOpacity * (.52f + .48f * pulse);
+            return fallback;
+        }
+
+        private void DrawBoardGuide(int suggestedExit)
+        {
+            float alpha = BoardGuideOpacity;
+            if (alpha <= 0) return;
+            string instruction = guideStep switch
+            {
+                BoardGuideStep.Deliver => "The UFO drops ants in a bay",
+                BoardGuideStep.Eat => "Ants eat matching outer tiles",
+                BoardGuideStep.Home => "Ants head home through the hole",
+                _ => puzzle.Moves == 0 ? "Tap a glowing exit" : "Try another glowing exit"
+            };
+            Rect strip = new(125 + (1 - alpha) * 5, ArenaTop + 6, 242, 24);
+            Box(strip, WithAlpha(Hex(0xFFF3D9), .97f * alpha), WithAlpha(Hex(0xDAC292), alpha), 12);
+            Label(strip, instruction, WithAlpha(Navy, alpha), 13, true, TextAnchor.MiddleCenter);
+
+            float age = animationTime - guideStepAt;
+            float beat = Mathf.Repeat(age / 1.45f, 1);
+            switch (guideStep)
+            {
+                case BoardGuideStep.Send when suggestedExit >= 0:
+                    DrawGuideTap(exitArtRects[suggestedExit], beat, alpha);
+                    break;
+                case BoardGuideStep.Deliver when guideFlight.ShipVisible:
+                    Rect tray = ActiveFormationTray(guideFlight.Slot);
+                    Stroke(tray, WithAlpha(Hex(0xBD7D32), alpha * (.55f + .3f * Mathf.Sin(beat * Mathf.PI))), FormationTrayRadius);
+                    break;
+                case BoardGuideStep.Eat when animationTime < guideWalk.Bites[0].HitAt:
+                    DrawGuideRipple(Centered(guideWalk.Bites[0].Target, 12, 12), beat, alpha * .76f);
+                    break;
+                case BoardGuideStep.Home:
+                    DrawGuideRipple(CollectionHoleFrame, beat, alpha);
+                    break;
+            }
+        }
+
+        private static void DrawGuideTap(Rect exit, float beat, float alpha)
+        {
+            float press = Mathf.Sin(beat * Mathf.PI);
+            Vector2 tip = new(exit.center.x, exit.yMin - 4 - 8 * (1 - press));
+            Vector2 left = tip + new Vector2(-6, -5), right = tip + new Vector2(6, -5);
+            DrawLine(left, tip, WithAlpha(Navy, alpha), 4);
+            DrawLine(tip, right, WithAlpha(Navy, alpha), 4);
+            DrawLine(left, tip, WithAlpha(Hex(0xFFE7AC), alpha), 2.1f);
+            DrawLine(tip, right, WithAlpha(Hex(0xFFE7AC), alpha), 2.1f);
+            DrawGuideRipple(exit, Mathf.Repeat(beat + .53f, 1), alpha);
+        }
+
+        private static void DrawGuideRipple(Rect target, float beat, float alpha)
+        {
+            float spread = Ease(beat) * 12;
+            float width = target.width + spread;
+            float height = target.height * .8f + spread * .8f;
+            Stroke(Centered(target.center, width, height), WithAlpha(Hex(0xBE7D2B), alpha * (1 - beat) * .9f), height * .5f);
         }
 
         private void DrawPause()
@@ -80,49 +210,5 @@ namespace SaucerAnts
             DrawOutcomeButton(RestartConfirmPrimary, costsLife ? "Restart level · −1 life" : "Restart level", true, alpha);
         }
 
-        private void DrawGuide()
-        {
-            Label(new Rect(24, 101, 342, 57), "How to play", Navy, 38, true);
-            Rect story = new(24, 174, 342, 123);
-            RaisedPanel(story, MenuNight, Hex(0x657D72), Hex(0xCAB99B), 17);
-            Label(new Rect(40, 186, 310, 27), "The way home", WarmGold, 20, true);
-            Label(new Rect(40, 222, 304, 60), "With the saucer's help, guide the ants across the garden and back to their nest.",
-                Panel, 16, false, TextAnchor.UpperLeft, true);
-
-            DrawGuideStep(320, "Send a group", "Tap a colored hole. Ants that can reach it jump in.", 0);
-            DrawGuideStep(429, "Make room", "New colors use the first empty bay. Each bay holds up to 25 ants of one color.", 1);
-            DrawGuideStep(538, "Clear the picture", "Ants carry matching tiles into the center hole. Clear outer tiles to reach the inner layers.", 2);
-            if (GuideButtonOpacity > 0) DrawOutcomeButton(GuideContinue, "Start playing", true, GuideButtonOpacity);
-        }
-
-        private void DrawGuideStep(float top, string title, string detail, int illustration)
-        {
-            float elapsed = viewTime - illustration * .21f - .10f;
-            if (elapsed <= 0) return;
-            float reveal = Ease(elapsed / .30f);
-            top += 13 * (1 - reveal);
-            RaisedPanel(new Rect(24, top, 342, 96), WithAlpha(Panel, reveal), WithAlpha(Line, reveal),
-                WithAlpha(Hex(0xDED0B9), reveal), 14);
-            Vector2 icon = new(59, top + 48);
-            PanelRect(Centered(icon, 46, 53), WithAlpha(Frost, reveal), 11);
-            if (illustration == 0)
-            {
-                Texture(Centered(icon + new Vector2(0, 8), 25, 25), exits['P'], reveal);
-                float jump = Mathf.Repeat(elapsed / 1.5f, 1);
-                DrawAnt(icon + new Vector2(0, Mathf.Lerp(-16, 8, jump) - 6 * Mathf.Sin(jump * Mathf.PI)),
-                    'P', Mathf.Lerp(15, 5, jump), 180, reveal * (1 - Ease((jump - .72f) / .28f)));
-            }
-            else if (illustration == 1)
-            {
-                DrawShip(icon - new Vector2(0, 10), 'M', reveal, .60f, .62f, elapsed, 0);
-                float drop = Mathf.Repeat(elapsed / 1.6f, 1);
-                DrawAnt(icon + new Vector2(0, Mathf.Lerp(-5, 17, Ease(drop))), 'M', 11, 0,
-                    reveal * Ease(drop / .15f) * (1 - Ease((drop - .75f) / .25f)));
-            }
-            else
-                DrawAnimalPreview(0, icon, 40, reveal);
-            Label(new Rect(93, top + 10, 259, 25), title, WithAlpha(Navy, reveal), 18, true);
-            Label(new Rect(93, top + 38, 252, 54), detail, WithAlpha(Muted, reveal), 14, false, TextAnchor.UpperLeft, true);
-        }
     }
 }

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 
 namespace SaucerAnts
 {
@@ -53,6 +55,8 @@ namespace SaucerAnts
                 MapExterior(remaining);
                 return exposed;
             }
+
+            internal bool HasContact(ulong remaining, int color) => FirstContact(remaining, color, 0) >= 0;
 
             internal bool TryGetContact(ulong remaining, int color, out GrainContact target, ulong reserved = 0)
             {
@@ -325,9 +329,23 @@ namespace SaucerAnts
             Hits++;
         }
 
-        internal void Finish()
+        internal void Finish(GrainLayers layers)
         {
             if (RemainingGrains == 0) { Result = Outcome.Won; return; }
+            int occupiedBays = 0;
+            for (int slot = 0; slot < WaitingSlotCount; slot++)
+            {
+                char color = SlotColor(slot);
+                if (color == Empty) continue;
+                occupiedBays++;
+                if (layers.HasContact(RemainingGrains, AntColors.IndexOf(color))) return;
+            }
+            // Sending more ants of a stalled color cannot clear the picture or free a bay.
+            if (occupiedBays == WaitingSlotCount)
+            {
+                Result = Outcome.Overflow;
+                return;
+            }
             bool hasAnts = false;
             for (int exit = 0; exit < Definition.ExitCells.Length; exit++)
             {
@@ -344,6 +362,74 @@ namespace SaucerAnts
             WaitingSlotCount++;
             Result = Outcome.Playing;
             return true;
+        }
+
+        internal string SaveExtraBayCheckpoint()
+        {
+            var formation = new StringBuilder(Waiting.Count * 3);
+            foreach (Placement ant in Waiting)
+                formation.Append((char)('0' + ant.Slot)).Append((char)('A' + ant.Seat)).Append(ant.Color);
+            return string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2:X}:{3}:{4}",
+                Level, Moves, RemainingGrains, new string(Cells), formation);
+        }
+
+        internal static AntPassagePuzzle RestoreExtraBayCheckpoint(string checkpoint)
+        {
+            if (string.IsNullOrEmpty(checkpoint)) return null;
+            string[] fields = checkpoint.Split(':');
+            if (fields.Length != 5 ||
+                !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out int level) ||
+                (uint)level >= LevelCount ||
+                !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out int moves) || moves == 0 ||
+                !ulong.TryParse(fields[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong remaining) ||
+                fields[3].Length != Columns * Rows || fields[4].Length % 3 != 0) return null;
+
+            var restored = new AntPassagePuzzle(level);
+            if (remaining == 0 || (remaining & ~restored.Definition.FullFigure) != 0) return null;
+            restored.WaitingSlotCount = SlotCount + 1;
+            var counts = new int[restored.Definition.ExitCells.Length];
+            int removed = 0;
+            for (int cell = 0; cell < restored.Cells.Length; cell++)
+            {
+                char saved = fields[3][cell];
+                if (saved == Empty)
+                {
+                    if (restored.Cells[cell] != Empty) removed++;
+                }
+                else if (saved != restored.Cells[cell]) return null;
+                else counts[AntColors.IndexOf(saved)]++;
+                restored.Cells[cell] = saved;
+            }
+            if (moves > removed) return null;
+
+            var seats = new int[restored.WaitingSlotCount];
+            var colors = new char[restored.WaitingSlotCount];
+            for (int i = 0; i < fields[4].Length; i += 3)
+            {
+                int slot = fields[4][i] - '0', seat = fields[4][i + 1] - 'A';
+                char color = fields[4][i + 2];
+                int ink = AntColors.IndexOf(color);
+                if ((uint)slot >= seats.Length || (uint)seat >= SlotCapacity || (uint)ink >= counts.Length ||
+                    (seats[slot] & (1 << seat)) != 0 || (seats[slot] != 0 && colors[slot] != color)) return null;
+                seats[slot] |= 1 << seat;
+                colors[slot] = color;
+                counts[ink]++;
+                restored.Waiting.Add(new Placement(color, slot, seat));
+            }
+
+            for (int color = 0; color < counts.Length; color++)
+            {
+                int grains = 0;
+                int first = restored.Definition.ColorOffsets[color];
+                int end = first + restored.Definition.ColorCapacity[color];
+                for (int grain = first; grain < end; grain++)
+                    if ((remaining & (1UL << grain)) != 0) grains++;
+                if (counts[color] != grains) return null;
+                restored.Hits += end - first - grains;
+            }
+            restored.Moves = moves;
+            restored.RemainingGrains = remaining;
+            return restored;
         }
     }
 }

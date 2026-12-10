@@ -6,7 +6,7 @@ namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
-        private enum GameView { Splash, Menu, Levels, Transition, Play, Pause, Guide, Finale }
+        private enum GameView { Splash, Menu, Levels, Transition, Play, Pause, Finale }
 
         private const string GameTitle = "Ant Passage";
         private const string LegacyProgressKey = "KarincaGecidi.CompletedLevels";
@@ -55,19 +55,25 @@ namespace SaucerAnts
         private bool ResultButtonsReady => !FinalLevelWon && !CoinFlightActive && resultTime >= ResultIntro + ResultRevealTime;
         private bool ResultCanClose => !WonLevel && ResultButtonsReady;
         private bool HasContinueOffer => !WonLevel && puzzle.CanOpenExtraBay;
+        private int ExtraBayCoinShortfall => Mathf.Max(0, ContinuePrice - CoinBalance);
         private bool CostsLife => puzzle.Level >= PracticeLevelCount;
 
         private void InitializeInterface()
         {
             completedLevels = playSession ? ReadCompletedLevels() : 0;
-            LoadEconomy();
+            AntPassagePuzzle restoredAttempt = LoadEconomy();
             ReadLevelReveals();
             guideSeen = completedLevels != 0 || (playSession && PlayerPrefs.GetInt(GuideSeenKey) != 0);
             soundOff = !playSession || PlayerPrefs.GetInt(SoundOffKey, 1) == 1;
             musicOff = !playSession || PlayerPrefs.GetInt(MusicOffKey, 1) == 1;
             hapticsOff = playSession && PlayerPrefs.GetInt(HapticsOffKey) == 1;
-            resumeMatch = false;
+            resumeMatch = restoredAttempt != null;
             StartLevel(0);
+            if (restoredAttempt != null)
+            {
+                puzzle = restoredAttempt;
+                landedAnts.AddRange(puzzle.Waiting);
+            }
             ChangeView(playSession ? GameView.Splash : GameView.Play);
             if (!playSession) viewTime = BoardEntryFade;
         }
@@ -166,15 +172,15 @@ namespace SaucerAnts
             }
             if (level >= PracticeLevelCount && Lives == 0)
             {
+                if (view == GameView.Play && WonLevel)
+                {
+                    resumeMatch = false;
+                    ChangeView(GameView.Levels);
+                }
                 OpenLives();
                 return;
             }
-            if (playSession && !guideSeen)
-            {
-                guideLevel = level;
-                ChangeView(GameView.Guide);
-                return;
-            }
+            DiscardPaidAttempt();
             StartLevel(level);
             resumeMatch = false;
             ChangeView(GameView.Transition);
@@ -189,6 +195,7 @@ namespace SaucerAnts
                 return;
             }
 
+            EnsureFigure(puzzle.Level);
             resumeMatch = false;
             ChangeView(GameView.Play);
         }
@@ -208,6 +215,7 @@ namespace SaucerAnts
 
         private void RestartLevel()
         {
+            DiscardPaidAttempt();
             StartLevel(puzzle.Level);
             ChangeView(GameView.Play);
             retrySweep = true;
@@ -255,7 +263,11 @@ namespace SaucerAnts
                 return;
             }
             if (view != GameView.Play) return;
-            if (puzzle.Result == Outcome.Playing) UpdateAnimations(delta);
+            if (puzzle.Result == Outcome.Playing)
+            {
+                UpdateAnimations(delta);
+                AdvanceBoardGuide();
+            }
             if (puzzle.Result == Outcome.Playing) return;
             if (resultTime == 0)
             {
@@ -271,9 +283,15 @@ namespace SaucerAnts
                     completedLevels |= level;
                     pendingCoinReward = CoinsPerLevel;
                     PlayerPrefs.SetString(ProgressKey, completedLevels.ToString("X", CultureInfo.InvariantCulture));
+                    if (paidAttemptCheckpoint != null)
+                    {
+                        paidAttemptCheckpoint = null;
+                        WriteEconomy();
+                    }
                     SaveLevelReveals();
                 }
                 else if (!WonLevel && CostsLife) MarkFailedAttempt();
+                else DiscardPaidAttempt();
             }
             resultTime += delta;
             if (CoinFlightActive)
@@ -308,6 +326,7 @@ namespace SaucerAnts
                 if (Hit(SettingsClose, first, last)) CloseSettings();
                 else if (Hit(MusicToggle, first, last)) ToggleMusic();
                 else if (Hit(SoundToggle, first, last)) ToggleBoardSound();
+                else if (Hit(HapticsToggle, first, last)) ToggleHaptics();
                 else if (view == GameView.Play && Hit(SettingsMenu, first, last)) ReturnToMenu();
                 return true;
             }
@@ -342,9 +361,6 @@ namespace SaucerAnts
                     else if (Hit(PauseRestart, first, last)) OpenRestartConfirmation();
                     else if (Hit(PauseMenu, first, last)) ReturnToMenu();
                     return true;
-                case GameView.Guide:
-                    if (GuideReady && Hit(GuideContinue, first, last)) FinishGuide();
-                    return true;
                 case GameView.Finale:
                     if (viewTime >= FinaleControlsAt)
                     {
@@ -362,7 +378,7 @@ namespace SaucerAnts
             }
             if (puzzle.Result != Outcome.Playing && ResultButtonsReady)
             {
-                if (HasContinueOffer && Hit(ResultContinue, first, last)) ContinueWithExtraBay();
+                if (HasContinueOffer && ExtraBayCoinShortfall == 0 && Hit(ResultContinue, first, last)) ContinueWithExtraBay();
                 else if (Hit(HasContinueOffer ? ResultRetry : ResultPrimary, first, last)) AcceptResult();
                 else if (ResultCanClose && Hit(ResultClose, first, last)) EndFailedAttempt(false);
             }
@@ -413,9 +429,6 @@ namespace SaucerAnts
                 case GameView.Pause:
                     if (confirm || back) ResumeFromPause();
                     return true;
-                case GameView.Guide:
-                    if (confirm && GuideReady) FinishGuide();
-                    return true;
                 case GameView.Finale:
                     if (viewTime >= FinaleControlsAt)
                     {
@@ -465,6 +478,7 @@ namespace SaucerAnts
         private bool SpendAttemptLife()
         {
             if (TryLoseLife() && Lives > 0) return true;
+            DiscardPaidAttempt();
             resumeMatch = false;
             ChangeView(GameView.Levels);
             OpenLives();
@@ -473,8 +487,7 @@ namespace SaucerAnts
 
         private void ContinueWithExtraBay()
         {
-            if (!HasContinueOffer || CoinBalance < ContinuePrice || !puzzle.TryOpenExtraBay()) return;
-            TrySpendCoins(ContinuePrice, resolvesFailure: true);
+            if (!HasContinueOffer || !TryBuyExtraBay()) return;
             resultTime = 0;
             touchPresses.Clear();
             EndPress();
@@ -504,7 +517,6 @@ namespace SaucerAnts
                 case GameView.Levels: DrawLevels(); break;
                 case GameView.Transition: DrawTransition(); break;
                 case GameView.Pause: DrawPause(); break;
-                case GameView.Guide: DrawGuide(); break;
                 case GameView.Finale: DrawFinale(); break;
                 default:
                     DrawHeader();
@@ -718,6 +730,7 @@ namespace SaucerAnts
 
             float offset = Mathf.Lerp(21, 0, enter);
             bool extraBay = HasContinueOffer;
+            int coinsNeeded = extraBay ? ExtraBayCoinShortfall : 0;
             Rect card = new(24, 226, 342, FinalLevelWon ? 261 : extraBay ? 372 : 328);
             Matrix4x4 previous = GUI.matrix;
             GUI.matrix = previous * Matrix4x4.Translate(new Vector3(0, offset, 0));
@@ -739,11 +752,11 @@ namespace SaucerAnts
                 PanelRect(Centered(new Vector2(195, 314), 5, 5), glyph, 2.5f);
             }
             bool overflow = puzzle.Result == Outcome.Overflow;
-            string title = won ? "Level complete" : overflow ? "Waiting area full" : "No path available";
+            string title = won ? "Level complete" : overflow ? "Out of space" : "No path available";
             Label(new Rect(36, 353, 318, 64), title, WithAlpha(Panel, reveal), 29, true, TextAnchor.MiddleCenter);
             string detail = won ? $"Tiles cleared · {AntPassageLevels.AnimalName(puzzle.Level)}"
-                : extraBay ? "Add a waiting bay and continue this attempt."
-                : overflow ? "The next group has no matching space." : "The remaining ants can't reach a matching exit.";
+                : !overflow ? "The remaining ants can't reach a matching exit."
+                : AllWaitingBaysOccupied() ? "All waiting bays are occupied." : "The matching waiting bay is full.";
             Rect detailRect = pendingCoinReward > 0 ? new Rect(47, 413, 296, 24) : new Rect(47, 417, 296, 32);
             Label(detailRect, detail, WithAlpha(Hex(0xD8E4DE), reveal),
                 14, false, TextAnchor.MiddleCenter, true);
@@ -751,8 +764,15 @@ namespace SaucerAnts
             string retry = CostsLife ? "Try again · −1 life" : "Try again";
             if (extraBay)
             {
-                float canAfford = CoinBalance >= ContinuePrice ? 1 : .48f;
-                DrawOutcomeButton(ResultContinue, $"Continue · {ContinuePrice} coins", true, reveal * canAfford);
+                if (coinsNeeded == 0)
+                    DrawOutcomeButton(ResultContinue, $"Add a bay · {ContinuePrice} coins", true, reveal);
+                else
+                {
+                    Box(ResultContinue, WithAlpha(Hex(0x1A3036), reveal), WithAlpha(Hex(0x44615E), reveal), 13);
+                    string currency = coinsNeeded == 1 ? "coin" : "coins";
+                    Label(ResultContinue, $"Add a bay · Need {coinsNeeded} more {currency}", WithAlpha(Hex(0xD8E4DE), reveal),
+                        16, true, TextAnchor.MiddleCenter);
+                }
                 DrawOutcomeButton(ResultRetry, retry, false, reveal);
             }
             else if (!FinalLevelWon)

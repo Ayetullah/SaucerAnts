@@ -10,15 +10,11 @@ namespace SaucerAnts
         private readonly struct PixelCell
         {
             internal readonly RectInt Frame;
-            internal readonly Color Sample;
-            internal readonly float Detail;
             internal readonly int Load;
 
-            internal PixelCell(RectInt frame, Color sample, float detail, int load)
+            internal PixelCell(RectInt frame, int load)
             {
                 Frame = frame;
-                Sample = sample;
-                Detail = detail;
                 Load = load;
             }
         }
@@ -55,7 +51,7 @@ namespace SaucerAnts
             }
         }
 
-        private static PixelCell[] BuildPixelLayout(Color[] samples, List<int> silhouette,
+        private static PixelCell[] BuildPixelLayout(List<int> silhouette,
             AntPassageLevels.Definition definition, AntPassageLevels.Outline _, out int[] owners)
         {
             var inside = new bool[PixelCount];
@@ -70,7 +66,7 @@ namespace SaucerAnts
                 int load = loads[cell];
                 if (load < 0) continue;
                 RectInt frame = grid.Frame(cell);
-                cells.Add(SamplePixelCell(frame, samples, inside, load));
+                cells.Add(new PixelCell(frame, load));
                 for (int y = frame.yMin; y < frame.yMax; y++)
                     Array.Fill(owners, load, y * ArtSize + frame.xMin, frame.width);
             }
@@ -97,8 +93,10 @@ namespace SaucerAnts
                             for (int y = frame.yMin; y < frame.yMax; y++)
                                 for (int x = frame.xMin; x < frame.xMax; x++)
                                     if (inside[y * ArtSize + x]) coverage++;
+                            // Keep slender features in the playable layout. Use the denser core
+                            // to score alignment, so a thin tail cannot shift the entire grid.
+                            grid.Filled[i] = coverage >= 2;
                             if (coverage * 2 < size * size) continue;
-                            grid.Filled[i] = true;
                             count++;
                             overlap += coverage;
                         }
@@ -299,24 +297,5 @@ namespace SaucerAnts
             return depth;
         }
 
-        private static PixelCell SamplePixelCell(RectInt frame, Color[] samples, bool[] inside, int load)
-        {
-            Color sum = Color.clear;
-            int count = 0, dark = 0, light = 0;
-            for (int y = frame.yMin; y < frame.yMax; y++)
-                for (int x = frame.xMin; x < frame.xMax; x++)
-                {
-                    int index = y * ArtSize + x;
-                    if (!inside[index]) continue;
-                    Color source = samples[index];
-                    sum += source;
-                    count++;
-                    if (source.maxColorComponent < .17f) dark++;
-                    if (Mathf.Min(source.r, Mathf.Min(source.g, source.b)) > .74f) light++;
-                }
-            Color sample = count == 0 ? new Color(.48f, .48f, .48f) : sum / count;
-            float detail = count == 0 ? 0 : Mathf.Clamp(3f * (light - dark) / count, -1, 1);
-            return new PixelCell(frame, sample, detail, load);
-        }
     }
 }

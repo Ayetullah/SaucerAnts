@@ -11,6 +11,18 @@ namespace SaucerAnts
         private RenderTexture chapterFrame;
         private bool chapterArtLoaded;
         private static readonly int ChapterAmbient = Shader.PropertyToID("_AmbientSeconds");
+        private static readonly Vector4[] BurrowPebbles =
+        {
+            new(6, 175, 11, 7), new(17, 186, 7, 4), new(2, 192, 8, 5),
+            new(357, 157, 11, 6), new(350, 168, 5, 4), new(365, 175, 8, 5),
+            new(16, 293, 5, 3), new(350, 287, 7, 4)
+        };
+        private static readonly Vector4[] StonePebbles =
+        {
+            new(1, 94, 18, 10), new(18, 107, 9, 6), new(4, 115, 11, 7),
+            new(363, 214, 17, 10), new(347, 228, 9, 6), new(360, 235, 11, 5),
+            new(13, 272, 7, 4), new(353, 65, 8, 5)
+        };
 
         private void UpdateChapterAnimation(float time)
         {
@@ -74,41 +86,83 @@ namespace SaucerAnts
         {
             var habitat = AntPassageLevels.GardenHabitat(puzzle.Level);
             int index = (int)habitat;
-            gardenLighting[index] ??= MakeTexture(184, 142, (x, y) => GardenLightAt(habitat, x, y));
-            GUI.DrawTexture(panel, gardenLighting[index], ScaleMode.StretchToFill, true, 0, WithAlpha(Color.white, .20f), 0, 13);
+            gardenLighting[index] ??= MakeTexture(256, 232, (x, y) => GardenLightAt(habitat, x, y), mipmaps: true);
+            GUI.DrawTexture(panel, gardenLighting[index], ScaleMode.StretchToFill, true, 0, Color.white, 0, 13);
         }
 
         private static Color GardenLightAt(AntPassageLevels.Habitat habitat, float x, float y)
         {
-            // Keep the middle of the arena clear so subtle backgrounds never compete with sand colors.
-            float edge = Ease(Mathf.InverseLerp(.18f, .48f, Mathf.Abs(x - .5f)));
-            float sun = 1 - Ease(Mathf.InverseLerp(.13f, .78f, Vector2.Distance(new Vector2(x, y), new Vector2(.21f, .84f))));
+            float margin = Mathf.Min(x, 1 - x);
+            if (margin >= .14f) return Color.clear;
+
+            Vector2 point = new(x * ArenaPanel.width, (1 - y) * ArenaPanel.height);
+            float fade = 1 - Ease(Mathf.InverseLerp(.08f, .14f, margin));
+            float grain = SurfaceGrain(Mathf.RoundToInt(x * 255), Mathf.RoundToInt(y * 231));
+            float flecks = Ease(Mathf.InverseLerp(.966f, 1, grain)) * .125f;
             if (habitat == AntPassageLevels.Habitat.Canopy)
             {
-                float shadow = 0;
-                for (int leaf = 0; leaf < 9; leaf++)
-                {
-                    float radiusY = y - (.99f - leaf * .056f);
-                    float radiusX = x - (.04f + leaf * .029f) - radiusY * (leaf % 2 == 0 ? 1.4f : -1.4f);
-                    float radius = new Vector2(radiusX / .108f, radiusY / .063f).magnitude;
-                    shadow = Mathf.Max(shadow, 1 - Ease(Mathf.InverseLerp(.45f, 1.4f, radius)));
-                }
-                return WithAlpha(Hex(0x617551), shadow * edge * .26f);
-            }
-            if (habitat == AntPassageLevels.Habitat.Stone)
-            {
-                float slab = Mathf.Sin((y * 4.6f + x * 1.7f + Mathf.Sin(x * 8) * .15f) * Mathf.PI);
-                float joint = Ease(Mathf.InverseLerp(.87f, 1, slab));
-                return WithAlpha(Color.Lerp(Hex(0xF6C777), Hex(0xB88D65), joint),
-                    (.29f * sun + .16f * joint) * edge);
+                float leaves = FernShade(point, new Vector2(-7, 27), new Vector2(.76f, .65f));
+                leaves = Mathf.Max(leaves, FernShade(point, new Vector2(350, 3), new Vector2(-.16f, .99f)));
+                leaves = Mathf.Max(leaves, FernShade(point, new Vector2(367, 226), new Vector2(-.96f, .28f)));
+                return WithAlpha(Hex(0x899663), fade * Mathf.Max(leaves * .28f, flecks));
             }
             if (habitat == AntPassageLevels.Habitat.Water)
             {
-                float ripple = .5f + .5f * Mathf.Sin(y * 42 + x * 17 + Mathf.Sin(x * 17) * 1.7f);
-                return WithAlpha(Hex(0x7EB5AB), (.10f + .14f * ripple * ripple) * (1 - sun) * edge);
+                Vector2 origin = point.x < 183 ? new Vector2(-7, 187) : new Vector2(376, 87);
+                Vector2 offset = point - origin;
+                float distance = new Vector2(offset.x, offset.y * 1.55f).magnitude;
+                float ripples = 1 - Ease(Mathf.InverseLerp(.55f, 1.9f, Mathf.Abs(Mathf.Repeat(distance, 9) - 4.5f)));
+                float falloff = 1 - Ease(Mathf.InverseLerp(10, 57, distance));
+                return WithAlpha(Hex(0x7BA79A), fade * Mathf.Max(ripples * falloff * .23f, flecks * .65f));
             }
-            Color tint = habitat == AntPassageLevels.Habitat.Meadow ? Hex(0xA5AF66) : Hex(0xBA9476);
-            return WithAlpha(tint, (.10f + .17f * (1 - sun)) * edge);
+            if (habitat == AntPassageLevels.Habitat.Meadow)
+            {
+                float leaves = FernShade(point, new Vector2(3, 84), new Vector2(.49f, -.87f));
+                leaves = Mathf.Max(leaves, FernShade(point, new Vector2(360, 217), new Vector2(-.42f, -.91f)));
+                return WithAlpha(Hex(0xA3A166), fade * Mathf.Max(leaves * .23f, flecks));
+            }
+
+            bool stoneHabitat = habitat == AntPassageLevels.Habitat.Stone;
+            float pebbles = PebbleShade(point, stoneHabitat ? StonePebbles : BurrowPebbles);
+            Color stoneInk = stoneHabitat ? Hex(0x938973) : Hex(0xA08B61);
+            return WithAlpha(stoneInk, fade * Mathf.Max(pebbles, flecks));
+        }
+
+        private static float FernShade(Vector2 point, Vector2 origin, Vector2 direction)
+        {
+            Vector2 offset = point - origin;
+            Vector2 normal = new(-direction.y, direction.x);
+            float along = Vector2.Dot(offset, direction), across = Vector2.Dot(offset, normal);
+            if (along < -13 || along > 52 || Mathf.Abs(across) > 18) return 0;
+
+            float shadow = 0;
+            for (int pair = 0; pair < 5; pair++)
+            {
+                float distance = along - (7 + 8 * pair);
+                float tip = 11 - .75f * pair;
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    float leaf = across * side - (7 - .7f * pair);
+                    float radius = new Vector2((distance - leaf * .45f) / 4.1f, leaf / tip).magnitude;
+                    shadow = Mathf.Max(shadow, 1 - Ease(Mathf.InverseLerp(.71f, 1.12f, radius)));
+                }
+            }
+            return shadow;
+        }
+
+        private static float PebbleShade(Vector2 point, Vector4[] pebbles)
+        {
+            float shade = 0;
+            foreach (Vector4 pebble in pebbles)
+            {
+                float x = (point.x - pebble.x) / pebble.z;
+                float y = (point.y - pebble.y) / pebble.w;
+                float radius = new Vector2(x - .24f * y, y).magnitude;
+                float coverage = 1 - Ease(Mathf.InverseLerp(.81f, 1.13f, radius));
+                float underside = Mathf.Lerp(.10f, .31f, Mathf.Clamp01(.50f + y * .52f));
+                shade = Mathf.Max(shade, underside * coverage);
+            }
+            return shade;
         }
 
         private void DrawTransition()
