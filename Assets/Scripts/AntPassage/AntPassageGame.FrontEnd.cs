@@ -26,7 +26,7 @@ namespace SaucerAnts
             float caption = Ease((t - .17f) / .32f);
             Label(new Rect(24, 627 + 6 * (1 - caption), 342, 21),
                 CampaignComplete && !resumeMatch ? $"All {LevelCount} levels complete" :
-                    $"Level {level + 1}  ·  {AntPassageLevels.AnimalName(level)}", WithAlpha(Hex(0xE3EDF0), caption),
+                    $"Level {level + 1}  ·  {AntPassageLevels.FigureName(level)}", WithAlpha(Hex(0xE3EDF0), caption),
                 15, true, TextAnchor.MiddleCenter);
 
             DrawHomeButton(PlayButton, resumeMatch ? "Continue" : CampaignComplete ? "Replay levels" : "Play", true);

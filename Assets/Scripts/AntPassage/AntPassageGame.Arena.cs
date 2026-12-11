@@ -1,4 +1,5 @@
 using UnityEngine;
+using static SaucerAnts.AntPassagePuzzle;
 
 namespace SaucerAnts
 {
@@ -18,13 +19,15 @@ namespace SaucerAnts
             Stroke(ArenaPanel, Hex(0xDDD0B5), 13);
         }
 
-        private void DrawFormationWell(Rect tray, bool highlighted, bool extra)
+        private void DrawFormationWell(Rect tray, bool highlighted, bool extra, char occupant)
         {
             formationWell ??= MakeTexture(96, 88, FormationWellAt, mipmaps: true);
             GUI.DrawTexture(tray, formationWell, ScaleMode.StretchToFill, true, 0, Color.white, 0, FormationTrayRadius);
             if (highlighted) PanelRect(tray, WithAlpha(Hex(0xFFF6D9), .46f), FormationTrayRadius);
-            Color edge = extra ? Hex(0xC49B56) : highlighted ? Hex(0xB39D70) : Hex(0xCDBFA1);
-            Stroke(tray, edge, FormationTrayRadius);
+            bool occupied = occupant != Empty;
+            Color edge = occupied ? Ink(occupant) : extra ? Hex(0xC49B56) : highlighted ? Hex(0xB39D70) : Hex(0xCDBFA1);
+            GUI.DrawTexture(tray, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0,
+                edge, occupied ? 1.6f : 1, FormationTrayRadius);
         }
 
         private static Color FormationWellAt(float x, float y)

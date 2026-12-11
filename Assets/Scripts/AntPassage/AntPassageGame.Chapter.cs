@@ -185,7 +185,7 @@ namespace SaucerAnts
             Label(new Rect(card.x + 104, card.y + 16, 192, 22),
                 $"Level {puzzle.Level + 1}", WithAlpha(WarmGold, caption), 14, true);
             Label(new Rect(card.x + 102, card.y + 37, 192, 37),
-                AntPassageLevels.AnimalName(puzzle.Level), WithAlpha(Panel, caption), 29, true);
+                AntPassageLevels.FigureName(puzzle.Level), WithAlpha(Panel, caption), 29, true);
             Label(new Rect(card.x + 104, card.y + 81, 199, 31),
                 puzzle.Level == 0 ? "First stop on the way home" : "Clear the picture",
                 WithAlpha(Hex(0xD8E4DE), caption), 13, false, TextAnchor.UpperLeft, true);

@@ -10,7 +10,9 @@ namespace SaucerAnts
 
         private const string GameTitle = "Ant Passage";
         private const string LegacyProgressKey = "KarincaGecidi.CompletedLevels";
-        private const string ProgressKey = "AntPassage.CompletedLevels.v2";
+        private const string PreviousProgressKey = "AntPassage.CompletedLevels.v2";
+        private const string PreviousCampaignProgressKey = "AntPassage.CampaignProgress.v3";
+        private const string ProgressKey = "AntPassage.CampaignProgress.v4";
         private const string LevelRevealsKey = "AntPassage.LevelReveals.v1";
         private const int LevelsPerPage = 5;
         private const int PracticeLevelCount = 3;
@@ -35,7 +37,7 @@ namespace SaucerAnts
         private float viewTime, resultTime, pageRevealedAt, levelSelectionAt;
         private float coinFlightElapsed = -1;
         private Color menuFadeColor, transitionFadeColor, playFadeColor;
-        private ulong completedLevels;
+        private ulong completedLevels, previouslyUnlockedLevels, archivedCompletions;
         private ulong pendingLevelCompletions, pendingLevelUnlocks, pageLevelCompletions, pageLevelUnlocks;
         private int pendingCoinReward;
         private int focusedLevel, levelPage, selectedLevel = -1;
@@ -46,9 +48,10 @@ namespace SaucerAnts
                                     viewTime >= BoardEntryFade;
         private bool CampaignComplete => completedLevels == LevelProgressMask;
         private bool WonLevel => puzzle.Result == Outcome.Won;
-        private bool FinalLevelWon => WonLevel && CampaignComplete && puzzle.Level + 1 == LevelCount;
+        private bool FinalLevelWon => WonLevel && CampaignComplete && (pendingCoinReward > 0 || puzzle.Level + 1 == LevelCount);
         private bool CoinFlightActive => coinFlightElapsed >= 0;
-        private int CoinBalance => Mathf.Max(0, CountCompletedLevels() * CoinsPerLevel - spentCoins);
+        private int EarnedCoins => (CountCompletedLevels() + CountLevelBits(archivedCompletions)) * CoinsPerLevel;
+        private int CoinBalance => Mathf.Max(0, EarnedCoins - spentCoins);
         private int VisibleCoinBalance => CoinBalance - pendingCoinReward +
             pendingCoinReward * CoinsArrived(coinFlightElapsed) / CoinFlightCount;
         private float ResultIntro => WonLevel ? WinBeatDuration : 0;
@@ -60,6 +63,8 @@ namespace SaucerAnts
 
         private void InitializeInterface()
         {
+            previouslyUnlockedLevels = 0;
+            archivedCompletions = 0;
             completedLevels = playSession ? ReadCompletedLevels() : 0;
             AntPassagePuzzle restoredAttempt = LoadEconomy();
             ReadLevelReveals();
@@ -113,12 +118,42 @@ namespace SaucerAnts
 
         private static ulong LevelProgressMask => (1UL << LevelCount) - 1;
 
-        private static ulong ReadCompletedLevels()
+        private ulong ReadCompletedLevels()
         {
-            string saved = PlayerPrefs.GetString(ProgressKey);
-            if (ulong.TryParse(saved, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong progress))
-                return progress & LevelProgressMask;
-            return (ulong)(PlayerPrefs.GetInt(LegacyProgressKey) & 7);
+            if (TryReadCampaignProgress(ProgressKey, out ulong completed, out ulong unlocked))
+            {
+                // These two active levels followed archived boards in the previous order.
+                if ((completed & (1UL << 41)) != 0) unlocked |= 1UL << 12;
+                if ((completed & (1UL << 42)) != 0) unlocked |= 1UL << 18;
+                return ApplySavedProgress(completed, unlocked);
+            }
+            if (TryReadCampaignProgress(PreviousCampaignProgressKey, out completed, out unlocked))
+            {
+                unlocked |= AntPassageLevels.PreviouslyOpenSpecimens(completed);
+                return ApplySavedProgress(completed, unlocked);
+            }
+
+            if (!ulong.TryParse(PlayerPrefs.GetString(PreviousProgressKey), NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture, out ulong oldOrder))
+                oldOrder = (ulong)(PlayerPrefs.GetInt(LegacyProgressKey) & 7);
+
+            // Earlier saves used the specimen IDs in order. Keep their already-accessible boards.
+            return ApplySavedProgress(oldOrder, (oldOrder << 1) & ~oldOrder);
+        }
+
+        private ulong ApplySavedProgress(ulong completed, ulong unlocked)
+        {
+            archivedCompletions = completed & AntPassageLevels.ArchivedSpecimenMask;
+            previouslyUnlockedLevels = AntPassageLevels.ToCampaignMask(unlocked);
+            return AntPassageLevels.ToCampaignMask(completed);
+        }
+
+        private static bool TryReadCampaignProgress(string key, out ulong completed, out ulong unlocked)
+        {
+            completed = unlocked = 0;
+            string[] fields = PlayerPrefs.GetString(key).Split('|');
+            return fields.Length == 2 && ulong.TryParse(fields[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out completed) &&
+                ulong.TryParse(fields[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out unlocked);
         }
 
         private void ReadLevelReveals()
@@ -128,27 +163,30 @@ namespace SaucerAnts
             string[] fields = PlayerPrefs.GetString(LevelRevealsKey).Split('|');
             if (fields.Length != 2) return;
             if (ulong.TryParse(fields[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong completions))
-                pendingLevelCompletions = completions & completedLevels;
+                pendingLevelCompletions = AntPassageLevels.ToCampaignMask(completions) & completedLevels;
             if (ulong.TryParse(fields[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong unlocks))
-                pendingLevelUnlocks = unlocks & (completedLevels << 1) & ~completedLevels & LevelProgressMask;
+                pendingLevelUnlocks = AntPassageLevels.ToCampaignMask(unlocks) & ((completedLevels << 1) | previouslyUnlockedLevels) & ~completedLevels;
         }
 
         private void SaveLevelReveals()
         {
             if (!playSession) return;
             PlayerPrefs.SetString(LevelRevealsKey, string.Format(CultureInfo.InvariantCulture, "{0:X}|{1:X}",
-                pendingLevelCompletions, pendingLevelUnlocks));
+                AntPassageLevels.ToSpecimenMask(pendingLevelCompletions), AntPassageLevels.ToSpecimenMask(pendingLevelUnlocks)));
             PlayerPrefs.Save();
         }
 
         private bool IsCompleted(int level) => (completedLevels & (1UL << level)) != 0;
 
-        private bool IsUnlocked(int level) => level == 0 || IsCompleted(level) || IsCompleted(level - 1);
+        private bool IsUnlocked(int level) => level == 0 || IsCompleted(level) || IsCompleted(level - 1) ||
+            (previouslyUnlockedLevels & (1UL << level)) != 0;
 
-        private int CountCompletedLevels()
+        private int CountCompletedLevels() => CountLevelBits(completedLevels);
+
+        private static int CountLevelBits(ulong levels)
         {
             int count = 0;
-            for (ulong remaining = completedLevels; remaining != 0; remaining &= remaining - 1) count++;
+            for (ulong remaining = levels; remaining != 0; remaining &= remaining - 1) count++;
             return count;
         }
 
@@ -268,6 +306,7 @@ namespace SaucerAnts
                 UpdateAnimations(delta);
                 AdvanceBoardGuide();
             }
+            AdvanceExitCovers(delta);
             if (puzzle.Result == Outcome.Playing) return;
             if (resultTime == 0)
             {
@@ -282,7 +321,9 @@ namespace SaucerAnts
                     pendingLevelCompletions |= level;
                     completedLevels |= level;
                     pendingCoinReward = CoinsPerLevel;
-                    PlayerPrefs.SetString(ProgressKey, completedLevels.ToString("X", CultureInfo.InvariantCulture));
+                    PlayerPrefs.SetString(ProgressKey, string.Format(CultureInfo.InvariantCulture, "{0:X}|{1:X}",
+                        AntPassageLevels.ToSpecimenMask(completedLevels) | archivedCompletions,
+                        AntPassageLevels.ToSpecimenMask(previouslyUnlockedLevels)));
                     if (paidAttemptCheckpoint != null)
                     {
                         paidAttemptCheckpoint = null;
@@ -504,6 +545,8 @@ namespace SaucerAnts
         private void ContinueAfterWin()
         {
             if (FinalLevelWon) ChangeView(GameView.Finale);
+            else if (!CampaignComplete && (puzzle.Level + 1 == LevelCount || IsCompleted(puzzle.Level + 1)))
+                OpenLevel(NextUnfinishedLevel());
             else if (puzzle.Level + 1 < LevelCount) OpenLevel(puzzle.Level + 1);
             else ChangeView(GameView.Levels);
         }
@@ -593,7 +636,7 @@ namespace SaucerAnts
             }
 
             Label(new Rect(row.x + 100, row.y + 10, 180, 18), $"Level {level + 1}", Muted, 12, true);
-            Label(new Rect(row.x + 100, row.y + 28, 181, 27), AntPassageLevels.AnimalName(level), Navy, 22, true);
+            Label(new Rect(row.x + 100, row.y + 28, 181, 27), AntPassageLevels.FigureName(level), Navy, 22, true);
             Label(new Rect(row.x + 100, row.y + 60, 179, 20),
                 completed ? "Completed" : unlocked ? "Available" : "Locked",
                 completed ? Hex(0x34623D) : Muted, 13);
@@ -754,7 +797,7 @@ namespace SaucerAnts
             bool overflow = puzzle.Result == Outcome.Overflow;
             string title = won ? "Level complete" : overflow ? "Out of space" : "No path available";
             Label(new Rect(36, 353, 318, 64), title, WithAlpha(Panel, reveal), 29, true, TextAnchor.MiddleCenter);
-            string detail = won ? $"Tiles cleared · {AntPassageLevels.AnimalName(puzzle.Level)}"
+            string detail = won ? $"Tiles cleared · {AntPassageLevels.FigureName(puzzle.Level)}"
                 : !overflow ? "The remaining ants can't reach a matching exit."
                 : AllWaitingBaysOccupied() ? "All waiting bays are occupied." : "The matching waiting bay is full.";
             Rect detailRect = pendingCoinReward > 0 ? new Rect(47, 413, 296, 24) : new Rect(47, 417, 296, 32);
@@ -777,7 +820,7 @@ namespace SaucerAnts
             }
             else if (!FinalLevelWon)
             {
-                string primary = !won ? retry : puzzle.Level + 1 < LevelCount ? "Next level" : "View levels";
+                string primary = !won ? retry : CampaignComplete && puzzle.Level + 1 == LevelCount ? "View levels" : "Next level";
                 DrawOutcomeButton(ResultPrimary, primary, true, reveal);
             }
             if (!won) DrawCloseButton(ResultClose, reveal);

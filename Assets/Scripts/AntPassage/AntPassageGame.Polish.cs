@@ -6,7 +6,7 @@ namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
-        private enum ExitCue { None, Sent, NoPath, NoRoom }
+        private enum ExitCue { None, Sent, NoPath, NoRoom, Locked }
         private const float ExitCueDuration = .42f;
         private const float ExitDenialHintDuration = 1.42f;
         private readonly ExitCue[] exitCues = new ExitCue[AntColors.Length];
@@ -14,7 +14,13 @@ namespace SaucerAnts
         private readonly int[] exitCueTrays = new int[AntColors.Length];
         private static readonly Color BlockedAmber = Hex(0xA75B39);
         private static readonly Color TrayCueInk = Hex(0x78756B);
+        private static readonly Color LockSilver = Hex(0xBBC5CE);
+        private static readonly Color LockGlint = Hex(0xF2F7FC);
         private int deniedExit = -1;
+        private readonly bool[] obstacleWasActive = new bool[Columns * Rows];
+        private readonly float[] obstacleOpenedAt = new float[Columns * Rows];
+        private BoardObstacle inspectedObstacle;
+        private float obstacleInspectedAt;
 
         private void ResetBoardCues()
         {
@@ -22,13 +28,15 @@ namespace SaucerAnts
             Array.Clear(exitCueTimes, 0, exitCueTimes.Length);
             Array.Clear(exitCueTrays, 0, exitCueTrays.Length);
             deniedExit = -1;
+            Array.Fill(obstacleOpenedAt, float.NegativeInfinity);
+            inspectedObstacle = default;
         }
 
         private void SetExitCue(int exit, ExitCue cue)
         {
             exitCues[exit] = cue;
             exitCueTimes[exit] = animationTime;
-            deniedExit = cue is ExitCue.NoRoom or ExitCue.NoPath ? exit : -1;
+            deniedExit = cue is ExitCue.NoRoom or ExitCue.NoPath or ExitCue.Locked ? exit : -1;
             if (cue == ExitCue.NoRoom)
             {
                 int slot = puzzle.WaitingSlot(exit);
@@ -82,6 +90,7 @@ namespace SaucerAnts
             float age = animationTime - exitCueTimes[deniedExit];
             if (age >= ExitDenialHintDuration || puzzle.CanSend(deniedExit)) return null;
             alpha = Ease((age + .025f) / .12f) * (1 - Ease((age - ExitDenialHintDuration + .30f) / .30f));
+            if (exitCues[deniedExit] == ExitCue.Locked) return "Use the exit with the matching key";
             if (exitCues[deniedExit] == ExitCue.NoRoom)
             {
                 int trays = exitCueTrays[deniedExit];
@@ -102,6 +111,117 @@ namespace SaucerAnts
             Box(hint, WithAlpha(fill, alpha), WithAlpha(Color.Lerp(ink, fill, .55f), alpha), 12);
             Label(hint, text, WithAlpha(ink, alpha), 13, true, TextAnchor.MiddleCenter);
             return true;
+        }
+
+        private void InspectObstacle(Vector2 first, Vector2 last)
+        {
+            foreach (BoardObstacle obstacle in puzzle.Definition.Obstacles)
+            {
+                if (puzzle.ObstacleRemaining(obstacle) == 0 || !Hit(CellRect(obstacle.Cell), first, last)) continue;
+                inspectedObstacle = obstacle;
+                obstacleInspectedAt = animationTime;
+                deniedExit = -1;
+                return;
+            }
+        }
+
+        private bool DrawObstacleHint()
+        {
+            var obstacles = puzzle.Definition.Obstacles;
+            if (!CanUseBoard || obstacles.Length == 0) return false;
+
+            BoardObstacle obstacle = inspectedObstacle;
+            bool tapped = obstacle.Kind != ObstacleKind.None && animationTime - obstacleInspectedAt < 2.6f;
+            if (!tapped && puzzle.Moves != 0) return false;
+            if (!tapped) obstacle = obstacles[0];
+            int remaining = puzzle.ObstacleRemaining(obstacle);
+            if (remaining == 0) return false;
+
+            string text = !tapped && obstacles.Length > 1 ? "Check the marked ants and exits" : obstacle.Kind switch
+            {
+                ObstacleKind.Hidden => "Send an adjacent ant to reveal",
+                ObstacleKind.Frozen => remaining == 1 ? "Send 1 adjacent ant to thaw" : $"Send {remaining} adjacent ants to thaw",
+                _ => "Use the exit with the key"
+            };
+            Rect hint = new(148, ArenaTop + 6, 219, 24);
+            Box(hint, Hex(0xF2F1E6), Hex(0xC8C9B6), 12);
+            Label(hint, text, Navy, 12, true, TextAnchor.MiddleCenter);
+            return true;
+        }
+
+        private void CaptureObstacleState()
+        {
+            foreach (BoardObstacle obstacle in puzzle.Definition.Obstacles)
+                obstacleWasActive[obstacle.Cell] = puzzle.ObstacleRemaining(obstacle) > 0;
+        }
+
+        private void ShowOpenedObstacles()
+        {
+            foreach (BoardObstacle obstacle in puzzle.Definition.Obstacles)
+            {
+                if (!obstacleWasActive[obstacle.Cell] || puzzle.ObstacleRemaining(obstacle) > 0) continue;
+                obstacleOpenedAt[obstacle.Cell] = animationTime;
+                if (obstacle.Kind == ObstacleKind.Key && exitCues[obstacle.Target] == ExitCue.Locked &&
+                    !puzzle.IsExitLocked(obstacle.Target))
+                    exitCues[obstacle.Target] = ExitCue.None;
+            }
+        }
+
+        private void DrawObstaclePulses()
+        {
+            foreach (BoardObstacle obstacle in puzzle.Definition.Obstacles)
+            {
+                float age = animationTime - obstacleOpenedAt[obstacle.Cell];
+                const float duration = .48f;
+                if (age >= duration) continue;
+                bool key = obstacle.Kind == ObstacleKind.Key;
+                if (key && puzzle.IsExitLocked(obstacle.Target)) continue;
+                Rect cell = key ? ExitRect(obstacle.Target) : CellRect(obstacle.Cell);
+                float progress = Ease(age / duration);
+                float spread = 7 * progress;
+                Color ink = key ? Ink(AntColors[obstacle.Target]) : Hex(0x66B7CE);
+                Stroke(Centered(cell.center, cell.width - 3 + spread, cell.height - 3 + spread),
+                    WithAlpha(ink, .9f * (1 - progress)), 8);
+            }
+        }
+
+        private void DrawAntBackMark(Vector2 center, bool frozen, int remaining)
+        {
+            // The idle ant's abdomen is centered at 28.6% of the sprite height from the bottom.
+            Vector2 back = center + new Vector2(0, YardAntSize * .214f);
+            Rect mark = Centered(back, 10, 11);
+            PanelRect(mark, frozen ? Hex(0x236C8B) : Hex(0x434854), 5);
+            Label(mark, frozen ? remaining.ToString() : "?", Color.white, 10, true, TextAnchor.MiddleCenter);
+        }
+
+        private static void DrawExitKey(Rect art, Color targetColor)
+        {
+            Vector2 center = art.center + new Vector2(0, art.height * ExitMouthOffsetY);
+            float mouthWidth = art.width * ExitMouthRadius;
+            Color keyColor = Color.Lerp(targetColor, Color.white, .32f);
+            Vector2 bow = center + new Vector2(-.23f, -.07f) * mouthWidth;
+            float bowWidth = .40f * mouthWidth;
+            GUI.DrawTexture(Centered(bow, bowWidth, bowWidth), Texture2D.whiteTexture, ScaleMode.StretchToFill,
+                true, 0, keyColor, .10f * mouthWidth, bowWidth * .5f);
+            Vector2 stemStart = center + new Vector2(-.065f, -.02f) * mouthWidth;
+            Vector2 stemTip = center + new Vector2(.34f, .085f) * mouthWidth;
+            Vector2 innerTooth = Vector2.Lerp(stemStart, stemTip, .55f);
+            DrawLine(stemStart, stemTip, keyColor, .115f * mouthWidth);
+            DrawLine(innerTooth, innerTooth + new Vector2(-.04f, .13f) * mouthWidth, keyColor, .095f * mouthWidth);
+            DrawLine(stemTip, stemTip + new Vector2(-.042f, .16f) * mouthWidth, keyColor, .095f * mouthWidth);
+        }
+
+        private static void DrawExitLock(Rect art)
+        {
+            Vector2 center = art.center + new Vector2(0, art.height * ExitMouthOffsetY);
+            Rect shackle = Centered(center + new Vector2(0, -4), 12, 12);
+            GUI.DrawTexture(shackle, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, Navy, 3.7f, 6);
+            shackle = Centered(shackle.center, 10, 10);
+            GUI.DrawTexture(shackle, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, LockGlint, 1.7f, 5);
+            Box(Centered(center + new Vector2(0, 4), 17, 12), LockSilver, Navy, 4);
+            PanelRect(Centered(center + new Vector2(0, 0), 10, 1), LockGlint, .5f);
+            PanelRect(Centered(center + new Vector2(-.25f, 3), 4, 4), Navy, 2);
+            PanelRect(Centered(center + new Vector2(-.25f, 5.4f), 2, 3.5f), Navy, 1);
         }
 
         private static Rect FormationTray(int slot) => new(FormationPoint(slot, 0).x - FormationTrayWidth * .5f,
@@ -134,9 +254,8 @@ namespace SaucerAnts
                 if (emphasis <= 0) continue;
                 Rect tray = ActiveFormationTray(slot);
                 Color edge = Color.Lerp(TrayCueInk, Hex(0xA66E2D), denied);
-                Stroke(tray, WithAlpha(edge, emphasis), FormationTrayRadius);
-                PanelRect(new Rect(tray.x + 9, tray.y + 2, tray.width - 18, 2),
-                    WithAlpha(edge, emphasis * .8f), 1);
+                Stroke(Centered(tray.center, tray.width + 3, tray.height + 3),
+                    WithAlpha(edge, emphasis), FormationTrayRadius + 1.5f);
             }
 
             foreach (DispatchMotion flight in flights)

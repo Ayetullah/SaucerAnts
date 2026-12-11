@@ -86,12 +86,14 @@ namespace SaucerAnts
         private readonly List<DispatchMotion> flights = new();
         private readonly List<GrainWalk> walks = new();
         private readonly List<Placement> landedAnts = new();
+        private readonly List<float> holeDustTimes = new();
         private readonly float[] nextWalkAt = new float[AntColors.Length];
+        private const float HoleDustDuration = .32f;
         private const float DeliveryFloorY = FormationTop + 27;
         private const float DeliverySideClearance = 38;
         private const float DeliveryPortOffset = 6;
         private ulong reservedGrains;
-        private float animationTime, holeEntryAt;
+        private float animationTime;
         private bool IsAnimating => flights.Count > 0 || walks.Count > 0;
 
         private sealed class DispatchMotion
@@ -164,7 +166,7 @@ namespace SaucerAnts
                 DropsEnd = dropTimes[dropTimes.Length - 1] + DropTime;
             }
 
-            internal float ExitCompression => 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01(Elapsed / ExitPressTime));
+            internal float ExitExpansion => 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01(Elapsed / ExitPressTime));
             internal float DropAt(int index) => dropTimes[index];
             internal int LandedCount => landed;
             internal float Arrival => Mathf.SmoothStep(0, 1, Mathf.InverseLerp(ShipAppears, ShipParked, Elapsed));
@@ -242,8 +244,11 @@ namespace SaucerAnts
                 Ant = ant;
                 Contact = contact;
                 StartedAt = startedAt + (deliveryCenterX.HasValue ? .06f : 0);
+                float holeClearance = CollectionHoleFrame.width * .5f + WalkingAntSize * .5f + 2;
+                float figureApproachY = CollectionHoleCenter.y - holeClearance;
                 Vector2 entry = FigurePoint(contact.Route[0], pictureFrame);
-                float lane = Mathf.Max(FormationLaneY, CollectionHoleCenter.y + 18);
+                entry.y = Mathf.Min(entry.y, figureApproachY);
+                float lane = CollectionHoleCenter.y + holeClearance;
                 float laneX = from.x;
                 var route = new List<Vector2> { from };
                 if (deliveryCenterX is float shipX)
@@ -255,12 +260,19 @@ namespace SaucerAnts
                 }
                 route.Add(new Vector2(laneX, lane));
                 float side = laneX < CollectionHoleCenter.x ? -1 : 1;
-                float bypass = CollectionHoleCenter.x + side * 29;
-                float approachX = Mathf.Abs(laneX - CollectionHoleCenter.x) < 29 ? bypass : laneX;
+                float bypass = CollectionHoleCenter.x + side * holeClearance;
+                float approachX = Mathf.Abs(laneX - CollectionHoleCenter.x) < holeClearance ? bypass : laneX;
                 if (approachX != laneX) route.Add(new Vector2(approachX, lane));
-                route.Add(new Vector2(approachX, entry.y));
+                if (approachX != entry.x) route.Add(new Vector2(approachX, entry.y));
                 int entryIndex = route.Count;
-                foreach (int pixel in contact.Route) route.Add(FigurePoint(pixel, pictureFrame));
+                route.Add(entry);
+                // The figure grid can extend below the hole. Join its route within the empty strip above the rim.
+                for (int i = 1; i < contact.Route.Length; i++)
+                {
+                    Vector2 point = FigurePoint(contact.Route[i], pictureFrame);
+                    point.y = Mathf.Min(point.y, figureApproachY);
+                    if (point != route[route.Count - 1]) route.Add(point);
+                }
                 Route = new Path(route, roundCorners: deliveryCenterX.HasValue, lastRoundedPoint: entryIndex - 2,
                     retraceToWaypoint: entryIndex);
                 Approach = Mathf.Clamp01(1 - MandibleReach / Route.Distance);
@@ -356,18 +368,22 @@ namespace SaucerAnts
             flights.Clear();
             walks.Clear();
             landedAnts.Clear();
+            holeDustTimes.Clear();
+            Array.Fill(exitCoverLevels, float.NaN);
             Array.Clear(nextWalkAt, 0, nextWalkAt.Length);
             Array.Clear(grainRevealedUntil, 0, grainRevealedUntil.Length);
             ResetPictureProgress();
             reservedGrains = 0;
             animationTime = 0;
-            holeEntryAt = float.NegativeInfinity;
         }
 
         private void UpdateAnimations(float delta)
         {
             bool wasAnimating = IsAnimating;
+            float previousTime = animationTime;
             animationTime += delta;
+            while (holeDustTimes.Count > 0 && animationTime - holeDustTimes[0] >= HoleDustDuration)
+                holeDustTimes.RemoveAt(0);
             bool firstLanding = false;
             for (int i = flights.Count - 1; i >= 0; i--)
             {
@@ -399,11 +415,9 @@ namespace SaucerAnts
                     reservedGrains &= ~(1UL << walk.Contact.Grain);
                     clearedLoad = true;
                 }
-                if (animationTime >= walk.FinishedAt)
-                {
-                    holeEntryAt = Mathf.Max(holeEntryAt, walk.FinishedAt);
-                    walks.RemoveAt(i);
-                }
+                if (previousTime < walk.SinkAt && animationTime >= walk.SinkAt)
+                    holeDustTimes.Add(animationTime);
+                if (animationTime >= walk.FinishedAt) walks.RemoveAt(i);
             }
             if (clearedLoad)
             {
@@ -496,6 +510,7 @@ namespace SaucerAnts
             {
                 float elapsed = scene.Elapsed - scene.RunStarts[i];
                 float run = scene.RunDurations[i];
+                if (!behindLip) DrawFootstepDust(scene.Runs[i], elapsed, run, 1, 1);
                 if (elapsed < run)
                 {
                     if (behindLip) continue;
@@ -628,6 +643,8 @@ namespace SaucerAnts
             if (covered) DrawCollectionHoleLip();
             foreach (GrainWalk walk in walks)
             {
+                DrawFootstepDust(walk.Route, animationTime - walk.StartedAt, walk.Duration, walk.Approach, .78f);
+                DrawFootstepDust(walk.ReturnRoute, animationTime - walk.ReturnAt, walk.DiveAt - walk.ReturnAt, 1, .78f);
                 float firstImpact = (animationTime - walk.Bites[0].HitAt) / .18f;
                 if (firstImpact >= 0 && firstImpact < 1)
                     DrawBiteCrumbs(walk.Bites[0].Target, firstImpact, Ink(walk.Ant.Color), first: true);
@@ -770,20 +787,24 @@ namespace SaucerAnts
 
         private void DrawHoleEntryFeedback()
         {
-            const float duration = .18f;
-            float progress = (animationTime - holeEntryAt) / duration;
-            if (puzzle.Result != Outcome.Playing || progress < 0 || progress >= 1) return;
-            float spread = Ease(progress);
-            float alpha = (1 - progress) * .48f;
-            float width = Mathf.Lerp(30, 38, spread);
-            Stroke(Centered(CollectionHoleCenter, width, width * .70f),
-                WithAlpha(Hex(0xC89C54), alpha), width * .5f);
-            for (int i = 0; i < 4; i++)
+            float now = animationTime + resultTime;
+            foreach (float startedAt in holeDustTimes)
             {
-                float angle = (i * .5f + .25f) * Mathf.PI;
-                Vector2 offset = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle) * .7f) * (14 + 9 * spread);
-                float size = Mathf.Lerp(2, .7f, progress);
-                PanelRect(Centered(CollectionHoleCenter + offset, size, size), WithAlpha(Hex(0xCA944E), alpha), 1);
+                float progress = (now - startedAt) / HoleDustDuration;
+                if (progress >= 1) continue;
+                float spread = Ease(progress);
+                float alpha = 1 - Ease(progress);
+                for (int i = 0; i < 7; i++)
+                {
+                    float angle = i * (2 * Mathf.PI / 7) + startedAt * 3;
+                    Vector2 direction = new(Mathf.Cos(angle), Mathf.Sin(angle) * .6f);
+                    float distance = 10 + spread * (9 + i % 3 * 3);
+                    Vector2 point = CollectionHoleCenter + direction * distance + Vector2.down * (6 * spread);
+                    float size = Mathf.Lerp(3.7f - i % 3 * .6f, .9f, progress);
+                    Color grain = i % 3 == 0 ? Hex(0xF2D5A3) : Hex(0xBC8958);
+                    PanelRect(Centered(point, size + 2, size + 2), WithAlpha(grain, .24f * alpha), size);
+                    PanelRect(Centered(point, size, size), WithAlpha(grain, .87f * alpha), size * .5f);
+                }
             }
         }
 
@@ -804,6 +825,32 @@ namespace SaucerAnts
                 Vector2 offset = new(Mathf.Cos(angle) * distance, Mathf.Sin(angle) * distance * .62f);
                 float size = (first ? 2.4f : 1.7f) - progress;
                 PanelRect(Centered(center + offset, size, size), WithAlpha(color, alpha), 0);
+            }
+        }
+
+        private static void DrawFootstepDust(Path path, float elapsed, float duration, float travel, float scale)
+        {
+            const float lifetime = .22f;
+            const float stepInterval = .075f;
+            if (elapsed < stepInterval || elapsed >= duration + lifetime || path.Distance * travel < 1) return;
+
+            // Place each puff on a past footfall so it stays on the ground as the ant moves away.
+            int latestStep = Mathf.FloorToInt(Mathf.Min(elapsed, duration) / stepInterval);
+            for (int step = latestStep; step > 0; step--)
+            {
+                float stepTime = step * stepInterval;
+                float age = (elapsed - stepTime) / lifetime;
+                if (age >= 1) break;
+                Vector2 point = path.At(travel * stepTime / duration, out float heading);
+                Vector2 forward = AntForward(heading);
+                Vector2 side = new Vector2(-forward.y, forward.x) * (step % 2 == 0 ? 1 : -1);
+                point += (side * (5 + 3 * age) - forward * 3) * scale + Vector2.up * (2 * age);
+                float size = Mathf.Lerp(3, 5.8f, Ease(age)) * scale;
+                float opacity = Ease(age * 9) * (1 - Ease(age));
+                PanelRect(Centered(point, size, size * .74f), WithAlpha(Hex(0xCEA574), opacity * .56f), size * .5f);
+                Vector2 fleck = point + (side * 2.3f - forward * 1.2f) * scale;
+                PanelRect(Centered(fleck, 1.6f * scale, 1.5f * scale),
+                    WithAlpha(Hex(0xAC8258), opacity * .68f), 1);
             }
         }
 

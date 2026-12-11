@@ -374,23 +374,30 @@ namespace SaucerAnts
             PrepareSandArt();
             if (animalGrains[level] != null) return;
             var definition = AntPassageLevels.Get(level);
-            Color32[] painting = ReadSpecimenArt(definition.Specimen);
+            Color32[] painting = ReadSpecimenArt(definition);
             List<int> silhouette = painting == null ? null : FindMainSilhouette(PaintingSilhouette(painting));
             Color[] fallback = null;
-            if (silhouette == null || silhouette.Count < definition.TotalGrains)
+            if (definition.Artwork == null && (silhouette == null || silhouette.Count < definition.TotalGrains))
             {
                 fallback = RenderAnimalModel(definition.Specimen, out _);
                 silhouette = fallback == null ? null : FindMainSilhouette(fallback);
                 painting = null;
             }
             if (silhouette == null || silhouette.Count < definition.TotalGrains)
-                throw new InvalidOperationException($"The animal for level {level + 1} has no usable illustration.");
+                throw new InvalidOperationException($"The figure for level {level + 1} has no usable illustration.");
             animalGrains[level] = BuildFigure(painting, fallback, silhouette, definition, AntPassageLevels.AnimalOutline(level),
                 out animalLayers[level], out animalPreviews[level], out animalPictureFrames[level]);
         }
 
-        private Color32[] ReadSpecimenArt(int tile)
+        private Color32[] ReadSpecimenArt(AntPassageLevels.Definition definition)
         {
+            if (definition.Artwork != null)
+            {
+                Texture2D artwork = SpecimenSource("Figures/" + definition.Artwork);
+                return artwork == null ? null : ReadFigure(artwork, 0, 1, 1, cutout: true);
+            }
+
+            int tile = definition.Specimen;
             if (tile == ShrewSpecimen)
             {
                 Texture2D shrew = SpecimenSource("painted-shrew");
@@ -458,13 +465,11 @@ namespace SaucerAnts
             }
 
             var atlasPixels = new Color32[PictureResolution * PictureResolution];
-            float tint = definition.Specimen == ShrewSpecimen ? .31f
-                : Mathf.Lerp(.46f, .67f, Mathf.InverseLerp(3, AntColors.Length, definition.ColorCapacity.Length));
             preview = MakePictureTexture();
             for (int i = 0; i < cells.Length; i++)
             {
                 PixelCell cell = cells[i];
-                PaintTile(cell.Frame, ink[cell.Load], tint, painting, fallback, atlasPixels);
+                PaintTile(cell.Frame, ink[cell.Load], painting, fallback, atlasPixels);
                 const float unit = 1f / ArtSize;
                 RectInt frame = cell.Frame;
                 Rect bounds = new(frame.x * unit, (ArtSize - frame.yMax) * unit, frame.width * unit, frame.height * unit);
@@ -506,10 +511,10 @@ namespace SaucerAnts
             filterMode = FilterMode.Bilinear
         };
 
-        private static void PaintTile(RectInt frame, Color ink, float tint, Color32[] painting, Color[] fallback, Color32[] atlasPixels)
+        private static void PaintTile(RectInt frame, Color ink, Color32[] painting, Color[] fallback, Color32[] atlasPixels)
         {
             Color cream = Hex(0xFFF3D9);
-            Color dark = Color.Lerp(ink, Hex(0x261E20), .90f);
+            Color dark = ink * .26f;
             int size = frame.width * PictureScale;
             int left = frame.x * PictureScale, bottom = frame.y * PictureScale;
             for (int y = 0; y < size; y++)
@@ -520,13 +525,12 @@ namespace SaucerAnts
                     Color source = painting == null ? fallback[py / PictureScale * ArtSize + px / PictureScale] : (Color)painting[index];
                     if (source.a <= 0) continue;
 
-                    // Keep the painting's local value and fine detail within the assigned collection color.
+                    // Use the painting's brightness for detail and the matching ant's palette for color.
                     float light = Mathf.Lerp(source.grayscale, source.maxColorComponent, .18f);
-                    Color tone = Color.Lerp(dark, ink, Mathf.InverseLerp(.015f, .72f, light));
-                    tone = Color.Lerp(tone, cream, Mathf.InverseLerp(.60f, 1, light) * .62f);
-                    float colorAmount = tint * Mathf.Lerp(.35f, 1, Mathf.InverseLerp(.10f, .32f, light));
-                    Color surface = Color.Lerp(source, tone, colorAmount);
-                    if (x == 0 || y == size - 1) surface = Color.Lerp(surface, cream, .10f);
+                    Color surface = Color.Lerp(dark, ink, Mathf.InverseLerp(.02f, .68f, light));
+                    float highlight = Mathf.InverseLerp(.68f, 1, light) * .27f;
+                    if (x == 0 || y == size - 1) highlight += .07f;
+                    surface = Color.Lerp(surface, cream, highlight);
                     surface.a = source.a;
                     atlasPixels[index] = surface;
                 }

@@ -154,6 +154,26 @@ namespace SaucerAnts
         internal static int LevelCount => AntPassageLevels.Count;
 
         internal enum Outcome { Playing, Won, Overflow, Blocked }
+        internal enum ObstacleKind { None, Hidden, Frozen, Key }
+
+        internal readonly struct BoardObstacle
+        {
+            internal readonly ObstacleKind Kind;
+            internal readonly int Cell, Target;
+
+            private BoardObstacle(ObstacleKind kind, int cell, int target)
+            {
+                Kind = kind;
+                Cell = cell;
+                Target = target;
+            }
+
+            internal static BoardObstacle HiddenAt(int cell) => new(ObstacleKind.Hidden, cell, 1);
+            internal static BoardObstacle FrozenAt(int cell, int neighbors) => new(ObstacleKind.Frozen, cell, neighbors);
+            internal static BoardObstacle KeyAtExit(int cell, char lockedColor) =>
+                new(ObstacleKind.Key, cell, AntColors.IndexOf(lockedColor));
+        }
+
         internal readonly struct Placement
         {
             internal readonly char Color;
@@ -195,10 +215,12 @@ namespace SaucerAnts
             }
         }
 
-        internal AntPassagePuzzle(int level)
+        internal AntPassagePuzzle(int level) : this(level, AntPassageLevels.Get(level)) { }
+
+        private AntPassagePuzzle(int level, AntPassageLevels.Definition definition)
         {
             Level = level;
-            Definition = AntPassageLevels.Get(level);
+            Definition = definition;
             Cells = Definition.Yard.ToCharArray();
             Waiting = new List<Placement>();
             RemainingGrains = Definition.FullFigure;
@@ -212,10 +234,52 @@ namespace SaucerAnts
             return group;
         }
 
+        internal BoardObstacle ObstacleAt(int cell)
+        {
+            foreach (BoardObstacle obstacle in Definition.Obstacles)
+                if (obstacle.Cell == cell) return obstacle;
+            return default;
+        }
+
+        internal bool IsExitLocked(int exit)
+        {
+            foreach (BoardObstacle obstacle in Definition.Obstacles)
+                if (obstacle.Kind == ObstacleKind.Key && obstacle.Target == exit && ObstacleRemaining(obstacle) > 0)
+                    return true;
+            return false;
+        }
+
+        // These conditions are derived from the yard so a saved attempt restores the same obstacles.
+        internal int ObstacleRemaining(BoardObstacle obstacle)
+        {
+            int cell = obstacle.Cell;
+            if (obstacle.Kind == ObstacleKind.None) return 0;
+            if (obstacle.Kind == ObstacleKind.Key)
+            {
+                int source = Array.IndexOf(Definition.ExitCells, cell);
+                if (source < 0) return 0;
+                char color = AntColors[source];
+                for (int index = 0; index < Cells.Length; index++)
+                    if (Definition.Yard[index] == color && Cells[index] == Empty) return 0;
+                return 1;
+            }
+            if (Cells[cell] == Empty) return 0;
+
+            int remaining = obstacle.Target;
+            if (cell >= Columns && Cleared(cell - Columns)) remaining--;
+            if (cell % Columns > 0 && Cleared(cell - 1)) remaining--;
+            if (cell % Columns < Columns - 1 && Cleared(cell + 1)) remaining--;
+            if (cell < Cells.Length - Columns && Cleared(cell + Columns)) remaining--;
+            return Math.Max(0, remaining);
+
+            bool Cleared(int neighbor) => Definition.Yard[neighbor] != Empty && Cells[neighbor] == Empty;
+        }
+
         private bool HasReachableAnt(int exit) => Array.IndexOf(Cells, AntColors[exit]) >= 0 && ScanReach(exit, null);
 
         private bool ScanReach(int exit, Group group)
         {
+            if (IsExitLocked(exit)) return false;
             char color = AntColors[exit];
             int hole = Definition.ExitCells[exit];
             int[] parents = group?.Parents ?? reachProbe;
@@ -241,6 +305,9 @@ namespace SaucerAnts
                 if (occupant != Empty && occupant != color) return false;
                 if (occupant == color)
                 {
+                    BoardObstacle obstacle = ObstacleAt(cell);
+                    if (obstacle.Kind is ObstacleKind.Hidden or ObstacleKind.Frozen && ObstacleRemaining(obstacle) > 0)
+                        return false;
                     if (group == null) return true;
                     group.Ants.Add(cell);
                 }
@@ -370,7 +437,7 @@ namespace SaucerAnts
             foreach (Placement ant in Waiting)
                 formation.Append((char)('0' + ant.Slot)).Append((char)('A' + ant.Seat)).Append(ant.Color);
             return string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2:X}:{3}:{4}",
-                Level, Moves, RemainingGrains, new string(Cells), formation);
+                Definition.Specimen, Moves, RemainingGrains, new string(Cells), formation);
         }
 
         internal static AntPassagePuzzle RestoreExtraBayCheckpoint(string checkpoint)
@@ -378,13 +445,16 @@ namespace SaucerAnts
             if (string.IsNullOrEmpty(checkpoint)) return null;
             string[] fields = checkpoint.Split(':');
             if (fields.Length != 5 ||
-                !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out int level) ||
-                (uint)level >= LevelCount ||
+                !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out int specimen) ||
                 !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out int moves) || moves == 0 ||
                 !ulong.TryParse(fields[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong remaining) ||
                 fields[3].Length != Columns * Rows || fields[4].Length % 3 != 0) return null;
 
-            var restored = new AntPassagePuzzle(level);
+            int level = AntPassageLevels.LevelForSpecimen(specimen);
+            AntPassageLevels.Definition definition;
+            if (level >= 0) definition = AntPassageLevels.Get(level);
+            else if (!AntPassageLevels.TryGetArchivedSpecimen(specimen, out definition)) return null;
+            var restored = new AntPassagePuzzle(level, definition);
             if (remaining == 0 || (remaining & ~restored.Definition.FullFigure) != 0) return null;
             restored.WaitingSlotCount = SlotCount + 1;
             var counts = new int[restored.Definition.ExitCells.Length];

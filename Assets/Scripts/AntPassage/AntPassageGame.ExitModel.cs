@@ -13,8 +13,71 @@ namespace SaucerAnts
         private const float ExitMouthRadius = .57f;
         private const float ExitMouthHeight = .23f;
         private const float ExitModelOffsetY = .025f;
+        private const int ExitCoverFrames = 17;
+        private const int ExitCoverFrameSize = 64;
         private static readonly Quaternion ExitTilt = Quaternion.Euler(-34, 0, 0);
         private readonly Dictionary<char, Texture2D> exitForegrounds = new();
+        private readonly float[] exitCoverLevels = new float[AntColors.Length];
+        private Texture2D exitCoverAtlas;
+
+        private void AdvanceExitCovers(float delta)
+        {
+            int sending = 0;
+            foreach (DispatchMotion flight in flights)
+                if (flight.Elapsed < flight.RunsEnd) sending |= 1 << flight.Exit;
+
+            for (int exit = 0; exit < ExitCount; exit++)
+            {
+                float target = (sending & (1 << exit)) != 0 || puzzle.CanSend(exit) ? 0 : 1;
+                float current = exitCoverLevels[exit];
+                float duration = target > current ? .23f : .17f;
+                exitCoverLevels[exit] = float.IsNaN(current) ? target : Mathf.MoveTowards(current, target, delta / duration);
+            }
+        }
+
+        private void DrawExitCover(int exit, Rect art, Color color, bool open)
+        {
+            float level = exitCoverLevels[exit];
+            int frame = float.IsNaN(level) ? (open ? 0 : ExitCoverFrames - 1)
+                : Mathf.RoundToInt(Ease(level) * (ExitCoverFrames - 1));
+            if (frame == 0) return;
+
+            int atlasHeight = ExitCoverFrames * ExitCoverFrameSize;
+            exitCoverAtlas ??= MakeTexture(ExitCoverFrameSize, atlasHeight, SampleExitCover);
+            Rect uv = new(0, (float)frame / ExitCoverFrames, 1, 1f / ExitCoverFrames);
+            Color previous = GUI.color;
+            GUI.color = Color.Lerp(color, Color.white, .11f);
+            GUI.DrawTextureWithTexCoords(art, exitCoverAtlas, uv);
+            GUI.color = previous;
+        }
+
+        private static Color SampleExitCover(float u, float v)
+        {
+            float frameY = v * ExitCoverFrames;
+            float raised = Mathf.Floor(frameY) / (ExitCoverFrames - 1);
+            if (raised == 0) return Color.clear;
+            float x = u * 2 - 1;
+            float y = Mathf.Repeat(frameY, 1) * 2 - 1;
+            float mouthY = -2 * ExitMouthOffsetY;
+            float radiusY = (ExitTilt * Vector3.up).y * ExitMouthRadius;
+            float mouth = new Vector2(x / ExitMouthRadius, (y - mouthY) / radiusY).magnitude;
+            float aperture = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.94f, 1, mouth));
+            if (aperture <= 0) return Color.clear;
+
+            // The beveled plug rises along the shaft and is visible only through the mouth.
+            float lidY = mouthY - 2.06f * radiusY * (1 - raised);
+            float capX = x / (ExitMouthRadius * .95f);
+            float capY = (y - lidY) / (radiusY * .95f);
+            float top = new Vector2(capX, capY).magnitude;
+            float wall = new Vector2(capX, capY + .16f).magnitude;
+            float surface = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.94f, 1.02f, top));
+            float silhouette = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.94f, 1.02f, Mathf.Min(top, wall)));
+            float bevel = Mathf.InverseLerp(.77f, .97f, top);
+            float light = Mathf.Clamp01(.79f - capX * .13f + capY * .10f);
+            light = Mathf.Lerp(light, capY > 0 ? .98f : .59f, bevel);
+            light = Mathf.Lerp(.47f, light, surface) * Mathf.Lerp(.68f, 1, raised);
+            return new Color(light, light, light, aperture * silhouette);
+        }
 
         private void PrepareExitArt()
         {
@@ -98,6 +161,8 @@ namespace SaucerAnts
         {
             foreach (Texture2D art in exits.Values) Release(art);
             foreach (Texture2D art in exitForegrounds.Values) Release(art);
+            Release(exitCoverAtlas);
+            exitCoverAtlas = null;
             exits.Clear();
             exitForegrounds.Clear();
         }

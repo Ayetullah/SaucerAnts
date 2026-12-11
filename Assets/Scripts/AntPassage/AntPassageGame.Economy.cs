@@ -34,18 +34,25 @@ namespace SaucerAnts
                 !long.TryParse(fields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long next) ||
                 !long.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out long failure)) return null;
 
-            spentCoins = Mathf.Clamp(spent, 0, CountCompletedLevels() * CoinsPerLevel);
+            spentCoins = Mathf.Clamp(spent, 0, EarnedCoins);
             Lives = Mathf.Clamp(lives, 0, MaximumLives);
             nextLifeUtcTicks = Math.Max(0, next);
             failureUtcTicks = Math.Max(0, failure);
 
             long now = DateTime.UtcNow.Ticks;
             bool abandonedFailure = failureUtcTicks != 0;
+            bool refundedArchivedBay = false;
             AntPassagePuzzle restoredAttempt = null;
             if (!abandonedFailure && fields.Length == 5 && spentCoins >= ContinuePrice)
             {
                 restoredAttempt = AntPassagePuzzle.RestoreExtraBayCheckpoint(fields[4]);
-                if (restoredAttempt != null && IsUnlocked(restoredAttempt.Level)) paidAttemptCheckpoint = fields[4];
+                if (restoredAttempt != null && restoredAttempt.Level < 0)
+                {
+                    spentCoins -= ContinuePrice;
+                    refundedArchivedBay = true;
+                    restoredAttempt = null;
+                }
+                else if (restoredAttempt != null && IsUnlocked(restoredAttempt.Level)) paidAttemptCheckpoint = fields[4];
                 else restoredAttempt = null;
             }
             if (abandonedFailure)
@@ -56,7 +63,7 @@ namespace SaucerAnts
                 failureUtcTicks = 0;
             }
             bool restored = RestoreLivesAt(now);
-            if (abandonedFailure || restored) SaveEconomy();
+            if (abandonedFailure || restored || refundedArchivedBay) SaveEconomy();
             return restoredAttempt;
         }
 
