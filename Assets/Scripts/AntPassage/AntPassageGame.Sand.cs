@@ -2,25 +2,12 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
-        private readonly struct PictureTile
-        {
-            internal readonly Vector2 Point;
-            internal readonly Texture2D Art;
-            internal readonly Rect Bounds;
-
-            internal PictureTile(Vector2 point, Texture2D art, Rect bounds)
-            {
-                Point = point;
-                Art = art;
-                Bounds = bounds;
-            }
-        }
-
         private readonly struct PixelLoad
         {
             internal readonly Vector2 Point;
@@ -76,7 +63,7 @@ namespace SaucerAnts
             }
         }
 
-        private const int ArtSize = 128, PixelCount = ArtSize * ArtSize;
+        private const int PixelCount = ArtSize * ArtSize;
         private const int PictureScale = 2, PictureResolution = ArtSize * PictureScale;
         private const int ShrewSpecimen = 9;
         private const float MaxPictureSize = 270;
@@ -94,7 +81,7 @@ namespace SaucerAnts
         private PixelLoad[][] animalGrains;
         private GrainLayers[] animalLayers;
         private Rect[] animalPictureFrames;
-        private Texture2D[] animalPreviews, mutedAnimalPreviews;
+        private Texture2D[] animalPreviews;
         private PreviewReveal[] animalPreviewReveals;
         private Texture2D activePicture, animalRevealTexture, specimenSource;
         private string specimenResource;
@@ -149,7 +136,7 @@ namespace SaucerAnts
             ulong full = AntPassageLevels.Get(level).FullFigure;
             Texture2D preview = animalPreviews[level];
             bool showBites = puzzle?.Level == level && walks.Count > 0;
-            if (remaining == full && (!showBites || !walks.Exists(walk => walk.BitesEaten > 0)))
+            if (remaining == full && (!showBites || !motion.HasEatenBites))
             {
                 ResetPictureProgress();
                 return preview;
@@ -246,30 +233,7 @@ namespace SaucerAnts
             animalLayers = new GrainLayers[LevelCount];
             animalPictureFrames = new Rect[LevelCount];
             animalPreviews = new Texture2D[LevelCount];
-            mutedAnimalPreviews = new Texture2D[LevelCount];
             animalPreviewReveals = new PreviewReveal[LevelCount];
-        }
-
-        private void DrawMutedAnimalPreview(int level, Vector2 center, float size, float alpha)
-        {
-            if (alpha <= 0) return;
-            EnsureFigure(level);
-            Texture2D preview = mutedAnimalPreviews[level];
-            if (preview == null)
-            {
-                Color32[] pixels = animalPreviews[level].GetPixels32();
-                for (int i = 0; i < pixels.Length; i++)
-                {
-                    Color32 pixel = pixels[i];
-                    byte gray = (byte)((54 * pixel.r + 183 * pixel.g + 19 * pixel.b + 128) / 256);
-                    pixels[i] = new Color32(gray, gray, gray, pixel.a);
-                }
-                preview = MakePictureTexture();
-                preview.SetPixels32(pixels);
-                preview.Apply(false, true);
-                mutedAnimalPreviews[level] = preview;
-            }
-            Texture(Centered(center, size, size), preview, alpha);
         }
 
         private void DrawAnimalPreviewReveal(int level, Vector2 center, float size, float progress, float alpha = 1)
@@ -374,16 +338,18 @@ namespace SaucerAnts
             PrepareSandArt();
             if (animalGrains[level] != null) return;
             var definition = AntPassageLevels.Get(level);
-            Color32[] painting = ReadSpecimenArt(definition);
+            bool isFlag = definition.FlagPalette != null;
+            Color32[] painting = isFlag ? null : ReadSpecimenArt(definition);
             List<int> silhouette = painting == null ? null : FindMainSilhouette(PaintingSilhouette(painting));
             Color[] fallback = null;
-            if (definition.Artwork == null && (silhouette == null || silhouette.Count < definition.TotalGrains))
+            if (definition.Theme == AntPassageLevels.FigureTheme.Animal && definition.Artwork == null &&
+                (silhouette == null || silhouette.Count < definition.TotalGrains))
             {
                 fallback = RenderAnimalModel(definition.Specimen, out _);
                 silhouette = fallback == null ? null : FindMainSilhouette(fallback);
                 painting = null;
             }
-            if (silhouette == null || silhouette.Count < definition.TotalGrains)
+            if (!isFlag && (silhouette == null || silhouette.Count < definition.TotalGrains))
                 throw new InvalidOperationException($"The figure for level {level + 1} has no usable illustration.");
             animalGrains[level] = BuildFigure(painting, fallback, silhouette, definition, AntPassageLevels.AnimalOutline(level),
                 out animalLayers[level], out animalPreviews[level], out animalPictureFrames[level]);
@@ -391,6 +357,7 @@ namespace SaucerAnts
 
         private Color32[] ReadSpecimenArt(AntPassageLevels.Definition definition)
         {
+            if (definition.Theme != AntPassageLevels.FigureTheme.Animal) return ReadConceptArt(definition.Theme);
             if (definition.Artwork != null)
             {
                 Texture2D artwork = SpecimenSource("Figures/" + definition.Artwork);
@@ -427,7 +394,6 @@ namespace SaucerAnts
         {
             if (animalGrains == null) return;
             foreach (Texture2D preview in animalPreviews) Release(preview);
-            foreach (Texture2D preview in mutedAnimalPreviews) Release(preview);
             Release(activePicture);
             Release(animalRevealTexture);
             Release(specimenSource);
@@ -442,7 +408,6 @@ namespace SaucerAnts
             animalLayers = null;
             animalPictureFrames = null;
             animalPreviews = null;
-            mutedAnimalPreviews = null;
             animalPreviewReveals = null;
         }
 
@@ -450,7 +415,10 @@ namespace SaucerAnts
             AntPassageLevels.Definition definition, AntPassageLevels.Outline outline, out GrainLayers layers,
             out Texture2D preview, out Rect pictureFrame)
         {
-            PixelCell[] cells = BuildPixelLayout(silhouette, definition, outline, out int[] owners);
+            bool isFlag = definition.FlagPalette != null;
+            bool hasFlagStars = definition.Theme == AntPassageLevels.FigureTheme.UnitedStates;
+            PixelCell[] cells = isFlag ? BuildFlagPixelLayout(definition, out int[] owners)
+                : BuildPixelLayout(silhouette, definition, outline, out owners);
             pictureFrame = FitPictureFrame(cells);
             var byLoad = new List<PictureTile>[definition.TotalGrains];
             var ink = new Color[definition.TotalGrains];
@@ -460,7 +428,7 @@ namespace SaucerAnts
                 for (int index = offset; index < offset + count; index++)
                 {
                     byLoad[index] = new List<PictureTile>();
-                    ink[index] = MatchColors[color];
+                    ink[index] = Ink(definition.DisplayColor(AntColors[color]));
                 }
             }
 
@@ -469,7 +437,7 @@ namespace SaucerAnts
             for (int i = 0; i < cells.Length; i++)
             {
                 PixelCell cell = cells[i];
-                PaintTile(cell.Frame, ink[cell.Load], painting, fallback, atlasPixels);
+                PaintTile(cell.Frame, ink[cell.Load], painting, fallback, atlasPixels, isFlag, hasFlagStars);
                 const float unit = 1f / ArtSize;
                 RectInt frame = cell.Frame;
                 Rect bounds = new(frame.x * unit, (ArtSize - frame.yMax) * unit, frame.width * unit, frame.height * unit);
@@ -511,7 +479,8 @@ namespace SaucerAnts
             filterMode = FilterMode.Bilinear
         };
 
-        private static void PaintTile(RectInt frame, Color ink, Color32[] painting, Color[] fallback, Color32[] atlasPixels)
+        private static void PaintTile(RectInt frame, Color ink, Color32[] painting, Color[] fallback,
+            Color32[] atlasPixels, bool isFlag, bool hasFlagStars)
         {
             Color cream = Hex(0xFFF3D9);
             Color dark = ink * .26f;
@@ -522,6 +491,18 @@ namespace SaucerAnts
                 {
                     int px = left + x, py = bottom + y;
                     int index = py * PictureResolution + px;
+                    if (isFlag)
+                    {
+                        if (hasFlagStars && IsUsFlagStar(px, py))
+                        {
+                            atlasPixels[index] = Hex(0xF5F5F1);
+                            continue;
+                        }
+                        Color edge = x == 0 || y == size - 1 ? Color.Lerp(ink, Color.white, .13f)
+                            : x == size - 1 || y == 0 ? Color.Lerp(ink, Color.black, .12f) : ink;
+                        atlasPixels[index] = edge;
+                        continue;
+                    }
                     Color source = painting == null ? fallback[py / PictureScale * ArtSize + px / PictureScale] : (Color)painting[index];
                     if (source.a <= 0) continue;
 
@@ -630,7 +611,5 @@ namespace SaucerAnts
             return largest;
         }
 
-        private static Vector2 FigurePoint(int pixel, Rect frame) => frame.position + new Vector2(pixel % ArtSize + .5f,
-            ArtSize - pixel / ArtSize - .5f) * (frame.width / ArtSize);
     }
 }

@@ -1,4 +1,5 @@
 using UnityEngine;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -30,7 +31,7 @@ namespace SaucerAnts
             {
                 chapterArtLoaded = true;
                 PrepareCinematicAntArt();
-                chapterBackdrop ??= LoadInterfaceTexture("Chapter/nest", readable: true);
+                if (chapterBackdrop == null) chapterBackdrop = LoadInterfaceTexture("Chapter/nest", readable: true);
                 Shader shader = Resources.Load<Shader>(InterfaceArtPath + "Chapter/NestWalk");
                 if (shader != null && shader.isSupported && chapterBackdrop != null &&
                     splashArtwork != null && splashMasks != null)
@@ -66,7 +67,7 @@ namespace SaucerAnts
         {
             if (boardTrail == null)
             {
-                chapterBackdrop ??= LoadInterfaceTexture("Chapter/nest", readable: true);
+                if (chapterBackdrop == null) chapterBackdrop = LoadInterfaceTexture("Chapter/nest", readable: true);
                 if (chapterBackdrop == null) return;
                 boardTrail = MakeTexture(240, 70, (x, y) =>
                 {
@@ -86,7 +87,8 @@ namespace SaucerAnts
         {
             var habitat = AntPassageLevels.GardenHabitat(puzzle.Level);
             int index = (int)habitat;
-            gardenLighting[index] ??= MakeTexture(256, 232, (x, y) => GardenLightAt(habitat, x, y), mipmaps: true);
+            if (gardenLighting[index] == null)
+                gardenLighting[index] = MakeTexture(256, 232, (x, y) => GardenLightAt(habitat, x, y), mipmaps: true);
             GUI.DrawTexture(panel, gardenLighting[index], ScaleMode.StretchToFill, true, 0, Color.white, 0, 13);
         }
 
@@ -182,11 +184,9 @@ namespace SaucerAnts
             Rect thumbnail = new(card.x + 13, card.y + 14, 74, 74);
             PanelRect(thumbnail, WithAlpha(Hex(0xF2E8D3), caption), 12);
             DrawAnimalPreview(puzzle.Level, thumbnail.center, 64, caption);
-            Label(new Rect(card.x + 104, card.y + 16, 192, 22),
-                $"Level {puzzle.Level + 1}", WithAlpha(WarmGold, caption), 14, true);
-            Label(new Rect(card.x + 102, card.y + 37, 192, 37),
-                AntPassageLevels.FigureName(puzzle.Level), WithAlpha(Panel, caption), 29, true);
-            Label(new Rect(card.x + 104, card.y + 81, 199, 31),
+            Label(new Rect(card.x + 102, card.y + 23, 192, 37),
+                $"Level {puzzle.Level + 1}", WithAlpha(WarmGold, caption), 29, true);
+            Label(new Rect(card.x + 104, card.y + 66, 199, 31),
                 puzzle.Level == 0 ? "First stop on the way home" : "Clear the picture",
                 WithAlpha(Hex(0xD8E4DE), caption), 13, false, TextAnchor.UpperLeft, true);
 

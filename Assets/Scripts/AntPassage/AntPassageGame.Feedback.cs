@@ -9,7 +9,6 @@ namespace SaucerAnts
     {
         private enum Popup { None, Settings, Lives }
         private const float PopupOpenDuration = .18f, PopupCloseDuration = .14f;
-        private enum BoardTone { Send, Arrival, Denied, Clear, Stuck }
         private const string SoundOffKey = "AntPassage.SoundOff";
         private const string AudioPath = InterfaceArtPath + "Audio/";
         private const string MusicOffKey = "AntPassage.MusicOff";
@@ -20,19 +19,13 @@ namespace SaucerAnts
         private static readonly Rect SettingsClose = new(304, 265, 44, 44);
         private static readonly Rect MusicToggle = new(44, 334, 302, 58), SoundToggle = new(44, 402, 302, 58),
             HapticsToggle = new(44, 470, 302, 58), SettingsMenu = new(44, 538, 302, 46);
-        private static readonly string[] ToneNames = { "send", "arrival", "denied", "clear", "stuck" };
-        private static readonly float[] ToneVolumes = { .62f, .25f, .24f, .36f, .24f };
         private bool settingsOpen;
         private Popup closingPopup;
         private float popupProgress;
         private bool PopupVisible => settingsOpen || livesOpen || closingPopup != Popup.None;
         private float PopupAlpha => Ease(popupProgress);
-        private readonly AudioClip[] boardTones = new AudioClip[5];
-        private AudioSource pickupAudio, menuMusic, gardenMusic;
-        private AudioClip pickupClip;
         private Texture2D settingsGlyph, boardRestartGlyph, boardSettingsGlyph, headerButtonFace;
         private bool soundOff, hapticsOff, musicOff;
-        private float lastDenial = -1, lastPickupSound = -1;
 
 #if UNITY_IOS && !UNITY_EDITOR
         [DllImport("__Internal")] private static extern void SaucerAntsPreparePickupHaptic();
@@ -48,12 +41,7 @@ namespace SaucerAnts
 
         private void PlayPickupFeedback()
         {
-            if (!soundOff && playSession && Time.unscaledTime - lastPickupSound >= .075f)
-            {
-                lastPickupSound = Time.unscaledTime;
-                pickupClip ??= Resources.Load<AudioClip>(AudioPath + "pickup");
-                if (pickupClip != null) FeedbackSource().PlayOneShot(pickupClip, .55f);
-            }
+            if (!soundOff && playSession) gameAudio.PlayBite(Time.unscaledTime);
             PlayPickupHaptic();
         }
 
@@ -64,80 +52,40 @@ namespace SaucerAnts
 #endif
         }
 
-        private AudioSource FeedbackSource()
-        {
-            if (pickupAudio != null) return pickupAudio;
-            pickupAudio = gameObject.AddComponent<AudioSource>();
-            pickupAudio.hideFlags = HideFlags.HideAndDontSave;
-            pickupAudio.playOnAwake = false;
-            return pickupAudio;
-        }
-
         private void PlayBoardTone(BoardTone tone)
         {
-            if (soundOff || !playSession) return;
-            if (tone == BoardTone.Denied)
-            {
-                if (Time.unscaledTime - lastDenial < .12f) return;
-                lastDenial = Time.unscaledTime;
-            }
-            int index = (int)tone;
-            boardTones[index] ??= Resources.Load<AudioClip>(AudioPath + ToneNames[index]);
-            if (boardTones[index] != null) FeedbackSource().PlayOneShot(boardTones[index], ToneVolumes[index]);
+            if (!soundOff && playSession) gameAudio.PlayTone(tone, Time.unscaledTime);
         }
 
         private void ToggleBoardSound()
         {
             soundOff = !soundOff;
-            PlayerPrefs.SetInt(SoundOffKey, soundOff ? 1 : 0);
-            PlayerPrefs.Save();
-            if (soundOff && pickupAudio != null) pickupAudio.Stop();
+            save.SetInt(SoundOffKey, soundOff ? 1 : 0);
+            save.Save();
+            if (soundOff) gameAudio.StopEffects();
             if (!soundOff) PlayBoardTone(BoardTone.Send);
         }
 
         private void ToggleMusic()
         {
             musicOff = !musicOff;
-            PlayerPrefs.SetInt(MusicOffKey, musicOff ? 1 : 0);
-            PlayerPrefs.Save();
+            save.SetInt(MusicOffKey, musicOff ? 1 : 0);
+            save.Save();
         }
 
         private void ToggleHaptics()
         {
             hapticsOff = !hapticsOff;
-            PlayerPrefs.SetInt(HapticsOffKey, hapticsOff ? 1 : 0);
-            PlayerPrefs.Save();
+            save.SetInt(HapticsOffKey, hapticsOff ? 1 : 0);
+            save.Save();
             PlayPickupHaptic();
         }
 
         private void UpdateMusic(float delta)
         {
             if (!playSession) return;
-            bool inGarden = view == GameView.Play || view == GameView.Pause || view == GameView.Transition;
-            FadeMusic(ref menuMusic, "menu-music", !musicOff && !inGarden ? .34f : 0, delta);
-            FadeMusic(ref gardenMusic, "garden-music", !musicOff && inGarden ? .25f : 0, delta);
-        }
-
-        private void FadeMusic(ref AudioSource track, string resource, float target, float delta)
-        {
-            if (track == null)
-            {
-                if (target <= 0) return;
-                AudioClip clip = Resources.Load<AudioClip>(AudioPath + resource);
-                if (clip == null) return;
-                track = gameObject.AddComponent<AudioSource>();
-                track.hideFlags = HideFlags.HideAndDontSave;
-                track.playOnAwake = false;
-                track.loop = true;
-                track.clip = clip;
-                track.volume = 0;
-                track.Play();
-            }
-
-            if (target > 0 && track.volume == 0) track.UnPause();
-            float previous = track.volume;
-            track.volume = Mathf.MoveTowards(previous, target, .64f * delta);
-            if (target == 0 && previous > 0 && track.volume == 0) track.Pause();
+            bool inGarden = view is GameView.Play or GameView.Pause or GameView.Transition;
+            gameAudio.UpdateMusic(!musicOff, inGarden, delta);
         }
 
         private void OpenSettings()
@@ -156,14 +104,14 @@ namespace SaucerAnts
         {
             closingPopup = Popup.None;
             popupProgress = .035f / PopupOpenDuration;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
         }
 
         private void DismissPopup(Popup popup)
         {
             closingPopup = popup;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
         }
 
@@ -188,13 +136,15 @@ namespace SaucerAnts
                 Texture(Centered(center, 26, 27), boardSettingsGlyph, alpha);
                 return;
             }
-            settingsGlyph ??= MakeTexture(96, 96, SettingsGlyphPixel, mipmaps: true);
+            if (settingsGlyph == null)
+                settingsGlyph = MakeTexture(96, 96, SettingsGlyphPixel, mipmaps: true);
             Texture(Centered(center, 26, 26), settingsGlyph, alpha);
         }
 
         private Vector2 DrawHeaderButtonFace(Rect button, float alpha = 1)
         {
-            headerButtonFace ??= MakeTexture(96, 96, HeaderButtonPixel, mipmaps: true);
+            if (headerButtonFace == null)
+                headerButtonFace = MakeTexture(96, 96, HeaderButtonPixel, mipmaps: true);
             Vector2 center = button.center;
             PanelRect(Centered(center + new Vector2(0, 3.5f), 40, 41),
                 WithAlpha(Hex(0x796344), alpha * .30f), 12);
@@ -228,12 +178,14 @@ namespace SaucerAnts
 
         private void PrepareBoardControlGlyphs()
         {
-            if (boardRestartGlyph != null) return;
+            if (boardRestartGlyph != null && boardSettingsGlyph != null) return;
             Texture2D sheet = LoadInterfaceTexture("board-control-reference", readable: true);
             if (sheet == null) return;
-            boardRestartGlyph = FinishBoardControlGlyph(sheet, new RectInt(37, 20, 55, 59));
-            boardSettingsGlyph = FinishBoardControlGlyph(sheet, new RectInt(36, 84, 57, 58),
-                hub: new Vector2(27.7f, 28.4f));
+            if (boardRestartGlyph == null)
+                boardRestartGlyph = FinishBoardControlGlyph(sheet, new RectInt(37, 20, 55, 59));
+            if (boardSettingsGlyph == null)
+                boardSettingsGlyph = FinishBoardControlGlyph(sheet, new RectInt(36, 84, 57, 58),
+                    hub: new Vector2(27.7f, 28.4f));
             Release(sheet);
         }
 
@@ -377,20 +329,7 @@ namespace SaucerAnts
             Release(boardSettingsGlyph);
             Release(headerButtonFace);
             settingsGlyph = boardRestartGlyph = boardSettingsGlyph = headerButtonFace = null;
-            ReleaseAudioSource(pickupAudio);
-            ReleaseAudioSource(menuMusic);
-            ReleaseAudioSource(gardenMusic);
-            pickupAudio = menuMusic = gardenMusic = null;
-            pickupClip = null;
-            System.Array.Clear(boardTones, 0, boardTones.Length);
-        }
-
-        private static void ReleaseAudioSource(AudioSource source)
-        {
-            if (source == null) return;
-            source.Stop();
-            if (Application.isPlaying) Destroy(source);
-            else DestroyImmediate(source);
+            gameAudio?.Release();
         }
     }
 }

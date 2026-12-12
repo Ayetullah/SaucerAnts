@@ -23,11 +23,11 @@ namespace SaucerAnts
             DrawMenuBackdrop(t);
 
             bool showCompletion = CampaignComplete && !resumeMatch && relaunchLevel < 0;
-            int level = resumeMatch ? puzzle.Level : relaunchLevel >= 0 ? relaunchLevel : NextUnfinishedLevel();
+            int level = resumeMatch ? puzzle.Level : relaunchLevel >= 0 ? relaunchLevel : campaign.NextUnfinishedLevel();
             float caption = Ease((t - .17f) / .32f);
             Label(new Rect(24, 627 + 6 * (1 - caption), 342, 21),
-                showCompletion ? $"All {LevelCount} levels complete" :
-                    $"Level {level + 1}  ·  {AntPassageLevels.FigureName(level)}", WithAlpha(Hex(0xE3EDF0), caption),
+                showCompletion ? $"All {LevelCount} levels complete" : $"Level {level + 1}",
+                WithAlpha(Hex(0xE3EDF0), caption),
                 15, true, TextAnchor.MiddleCenter);
 
             DrawHomeButton(PlayButton, resumeMatch ? "Continue" : showCompletion ? "Replay levels" : "Play", true);
@@ -41,11 +41,14 @@ namespace SaucerAnts
 
         private void DrawMenuBackdrop(float t)
         {
-            menuShade ??= MakeTexture(2, 256, (_, y) =>
+            if (menuShade == null)
             {
-                float lower = 1 - Ease(Mathf.InverseLerp(.14f, .68f, y));
-                return WithAlpha(MenuNight, lower * .99f);
-            });
+                menuShade = MakeTexture(2, 256, (_, y) =>
+                {
+                    float lower = 1 - Ease(Mathf.InverseLerp(.14f, .68f, y));
+                    return WithAlpha(MenuNight, lower * .99f);
+                });
+            }
 
             Rect full = new(-origin.x / scale, -origin.y / scale, Screen.width / scale, Screen.height / scale);
             PanelRect(full, MenuNight, 0);
@@ -53,7 +56,7 @@ namespace SaucerAnts
                 GUI.DrawTexture(full, menuFrame, ScaleMode.StretchToFill, false);
             else
             {
-                menuCover ??= LoadInterfaceTexture("menu-cover");
+                if (menuCover == null) menuCover = LoadInterfaceTexture("menu-cover");
                 if (menuCover != null)
                 {
                     float artRatio = menuCover.width / (float)menuCover.height;

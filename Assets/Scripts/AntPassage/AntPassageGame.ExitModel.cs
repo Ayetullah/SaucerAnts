@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -43,7 +44,7 @@ namespace SaucerAnts
             if (frame == 0) return;
 
             int atlasHeight = ExitCoverFrames * ExitCoverFrameSize;
-            exitCoverAtlas ??= MakeTexture(ExitCoverFrameSize, atlasHeight, SampleExitCover);
+            if (exitCoverAtlas == null) exitCoverAtlas = MakeTexture(ExitCoverFrameSize, atlasHeight, SampleExitCover);
             Rect uv = new(0, (float)frame / ExitCoverFrames, 1, 1f / ExitCoverFrames);
             Color previous = GUI.color;
             GUI.color = Color.Lerp(color, Color.white, .11f);
@@ -85,29 +86,29 @@ namespace SaucerAnts
             if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null || material == null || !material.shader.isSupported)
             {
                 Texture2D oldArt = LoadInterfaceTexture("nest", readable: true);
-                foreach (char color in AntColors)
+                foreach (char color in DisplayAntColors)
                     exits[color] = MatchTint(oldArt, Ink(color), 1.34f, .36f);
                 Release(oldArt);
                 return;
             }
 
             var geometry = new ExitGeometry();
-            for (int index = 0; index < AntColors.Length; index++)
-                geometry.AddExit(index * 2, Ink(AntColors[index]));
-            geometry.AddExit(AntColors.Length * 2, Hex(0xB0B0B0));
+            for (int index = 0; index < DisplayAntColors.Length; index++)
+                geometry.AddExit(index * 2, Ink(DisplayAntColors[index]));
+            geometry.AddExit(DisplayAntColors.Length * 2, Hex(0xB0B0B0));
 
-            int columns = AntColors.Length + 1;
+            int columns = DisplayAntColors.Length + 1;
             int atlasWidth = ExitArtSize * columns;
             Matrix4x4 projection = Matrix4x4.Ortho(-1, columns * 2 - 1, -1, 1, .1f, 8);
-            Color32[] atlas = RenderToonMesh(geometry.BuildMesh("Exit and collection hole geometry"),
-                material, atlasWidth, ExitArtSize, projection);
+            Color32[] atlas = ToonMeshRenderer.Render(geometry.BuildMesh("Exit and collection hole geometry"),
+                material, atlasWidth, ExitArtSize, projection, Application.IsPlaying(gameObject));
             var full = new Color32[ExitArtSize * ExitArtSize];
             var front = new Color32[full.Length];
             for (int index = 0; index < columns; index++)
             {
                 for (int y = 0; y < ExitArtSize; y++)
                     Array.Copy(atlas, y * atlasWidth + index * ExitArtSize, full, y * ExitArtSize, ExitArtSize);
-                bool isCollectionHole = index == AntColors.Length;
+                bool isCollectionHole = index == DisplayAntColors.Length;
                 if (isCollectionHole) MakeNeutral(full);
                 MaskExitLip(full, front);
                 Texture2D body = Upload(ExitArtSize, ExitArtSize, full);
@@ -119,7 +120,7 @@ namespace SaucerAnts
                 }
                 else
                 {
-                    char color = AntColors[index];
+                    char color = DisplayAntColors[index];
                     exits[color] = body;
                     exitForegrounds[color] = lip;
                 }
@@ -194,7 +195,7 @@ namespace SaucerAnts
                     (.335f, -.257f, depth),
                     (0, -.286f, depth)
                 };
-                const int sides = 64;
+                const int sides = 48;
                 int first = VertexCount;
                 Vector3 position = new(x, ExitModelOffsetY, 0);
                 for (int ring = 0; ring < rings.Length; ring++)

@@ -1,139 +1,62 @@
 using System;
 using System.Globalization;
 using UnityEngine;
+using static SaucerAnts.AntPassageEconomy;
 
 namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
         private const string EconomyKey = "AntPassage.Economy.v1";
-        private const int MaximumLives = 5, RefillPrice = 50, ContinuePrice = 30;
-        private const long LifeIntervalTicks = 30 * TimeSpan.TicksPerMinute;
         private static readonly Rect LivesButton = new(195, 53, 77, 44);
         private static readonly Rect LivesClose = new(302, 265, 44, 44), LivesRefill = new(46, 447, 298, 50);
-        private int spentCoins;
-        private int Lives { get; set; } = MaximumLives;
-        private long nextLifeUtcTicks, failureUtcTicks;
+        private readonly AntPassageEconomy economy = new();
+        private int Lives => economy.Lives;
         private bool livesOpen;
-        private (int Count, long NextLife, int Balance) LivesPopupContent => (Lives, nextLifeUtcTicks, CoinBalance);
+        private (int Count, long NextLife, int Balance) LivesPopupContent => (Lives, economy.NextLifeAt, CoinBalance);
         private (int Count, long NextLife, int Balance) dismissedLives;
 
         private void LoadEconomy()
         {
-            spentCoins = 0;
-            Lives = MaximumLives;
-            nextLifeUtcTicks = failureUtcTicks = 0;
-            if (!playSession) return;
-
-            string[] fields = PlayerPrefs.GetString(EconomyKey).Split('|', 5);
-            if (fields.Length < 4 ||
-                !int.TryParse(fields[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int spent) ||
-                !int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int lives) ||
-                !long.TryParse(fields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long next) ||
-                !long.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out long failure)) return;
-
-            spentCoins = Mathf.Clamp(spent, 0, EarnedCoins);
-            Lives = Mathf.Clamp(lives, 0, MaximumLives);
-            nextLifeUtcTicks = Math.Max(0, next);
-            failureUtcTicks = Math.Max(0, failure);
-
-            long now = DateTime.UtcNow.Ticks;
-            bool abandonedFailure = failureUtcTicks != 0;
-            if (!abandonedFailure && fields.Length == 5 && spentCoins >= ContinuePrice)
+            string value = playSession ? save.GetString(EconomyKey) : string.Empty;
+            bool changed = economy.Load(value, EarnedCoins, DateTime.UtcNow.Ticks, out string checkpoint);
+            if (AntPassageLegacyAttempt.TryRead(checkpoint, out int level, out int specimen))
             {
-                // Migrate the level selection from older paid attempts without restoring the board.
-                AntPassagePuzzle legacyAttempt = AntPassagePuzzle.RestoreExtraBayCheckpoint(fields[4]);
-                if (legacyAttempt != null && legacyAttempt.Level < 0) spentCoins -= ContinuePrice;
-                else if (legacyAttempt != null && IsUnlocked(legacyAttempt.Level) && !PlayerPrefs.HasKey(LastAttemptKey))
-                    PlayerPrefs.SetInt(LastAttemptKey, legacyAttempt.Definition.Specimen);
+                if (level < 0) economy.RefundArchivedBay();
+                else if (campaign.IsUnlocked(level) && !save.HasKey(LastAttemptKey))
+                    save.SetInt(LastAttemptKey, specimen);
             }
-            if (abandonedFailure)
-            {
-                long failedAt = Math.Min(failureUtcTicks, now);
-                RestoreLivesAt(failedAt);
-                if (Lives > 0) LoseLifeAt(failedAt);
-                failureUtcTicks = 0;
-            }
-            bool restored = RestoreLivesAt(now);
-            if (abandonedFailure || restored || fields.Length == 5) SaveEconomy();
+            if (changed) SaveEconomy();
         }
 
         private void SaveEconomy()
         {
             if (!playSession) return;
-            string value = string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}|{3}",
-                spentCoins, Lives, nextLifeUtcTicks, failureUtcTicks);
-            PlayerPrefs.SetString(EconomyKey, value);
-            PlayerPrefs.Save();
+            save.SetString(EconomyKey, economy.Serialize());
+            save.Save();
         }
 
         private void RefreshLives()
         {
-            // Preserve the life schedule as it stood at failure until the attempt is resolved.
-            if (!playSession || failureUtcTicks != 0 || Lives == MaximumLives) return;
-            if (RestoreLivesAt(DateTime.UtcNow.Ticks)) SaveEconomy();
-        }
-
-        private bool RestoreLivesAt(long now)
-        {
-            if (Lives == MaximumLives)
-            {
-                bool hadTimer = nextLifeUtcTicks != 0;
-                nextLifeUtcTicks = 0;
-                return hadTimer;
-            }
-
-            long latest = now + LifeIntervalTicks;
-            if (nextLifeUtcTicks <= 0 || nextLifeUtcTicks > latest)
-            {
-                nextLifeUtcTicks = latest;
-                return true;
-            }
-            if (now < nextLifeUtcTicks) return false;
-
-            long intervals = (now - nextLifeUtcTicks) / LifeIntervalTicks + 1;
-            Lives += (int)Math.Min(intervals, MaximumLives - Lives);
-            nextLifeUtcTicks = Lives == MaximumLives ? 0 : nextLifeUtcTicks + intervals * LifeIntervalTicks;
-            return true;
+            if (playSession && economy.Refresh(DateTime.UtcNow.Ticks)) SaveEconomy();
         }
 
         private void MarkFailedAttempt()
         {
-            if (!playSession || failureUtcTicks != 0) return;
-            long now = DateTime.UtcNow.Ticks;
-            RestoreLivesAt(now);
-            failureUtcTicks = now;
-            SaveEconomy();
-        }
-
-        private void LoseLifeAt(long now)
-        {
-            if (Lives == MaximumLives) nextLifeUtcTicks = now + LifeIntervalTicks;
-            Lives--;
+            if (playSession && economy.MarkFailed(DateTime.UtcNow.Ticks)) SaveEconomy();
         }
 
         private bool TryLoseLife()
         {
-            long now = DateTime.UtcNow.Ticks;
-            bool restored = RestoreLivesAt(now);
-            if (Lives <= 0)
-            {
-                if (restored) SaveEconomy();
-                return false;
-            }
-
-            LoseLifeAt(now);
-            failureUtcTicks = 0;
-            SaveEconomy();
-            return true;
+            bool spent = economy.SpendLife(DateTime.UtcNow.Ticks, out bool changed);
+            if (changed) SaveEconomy();
+            return spent;
         }
 
         private bool TryBuyExtraBay()
         {
             if (CoinBalance < ContinuePrice || !puzzle.TryOpenExtraBay()) return false;
-            spentCoins += ContinuePrice;
-            failureUtcTicks = 0;
-            RestoreLivesAt(DateTime.UtcNow.Ticks);
+            economy.BuyExtraBay(DateTime.UtcNow.Ticks);
             SaveEconomy();
             return true;
         }
@@ -141,10 +64,7 @@ namespace SaucerAnts
         private bool TryRefillLives()
         {
             RefreshLives();
-            if (Lives != 0 || CoinBalance < RefillPrice) return false;
-            spentCoins += RefillPrice;
-            Lives = MaximumLives;
-            nextLifeUtcTicks = 0;
+            if (!economy.TryRefill(EarnedCoins)) return false;
             SaveEconomy();
             return true;
         }
@@ -184,7 +104,7 @@ namespace SaucerAnts
             RaisedPanel(badge, fill, Hex(Lives == 0 ? 0xB27C74u : 0x67817Au), Hex(0xCFBFA1), 11);
             DrawLifeHeart(new Vector2(badge.x + 16, badge.center.y - 1), 16, Lives > 0);
             Label(new Rect(badge.x + 25, badge.y, badge.width - 30, badge.height),
-                Lives.ToString(CultureInfo.InvariantCulture), Lives == 0 ? Hex(0xFFC1AC) : Panel, 14, true,
+                SmallNumberText[Lives], Lives == 0 ? Hex(0xFFC1AC) : Panel, 14, true,
                 TextAnchor.MiddleCenter);
         }
 
@@ -195,7 +115,7 @@ namespace SaucerAnts
             DrawLifeHeart(new Vector2(button.x + 22, button.center.y - 1), 16, Lives > 0, alpha);
             Rect count = new(button.x + 31, button.y, 29, button.height);
             Color ink = Lives == 0 ? Hex(0xA04F45) : Navy;
-            Label(count, Lives.ToString(CultureInfo.InvariantCulture), WithAlpha(ink, alpha), 15, true,
+            Label(count, SmallNumberText[Lives], WithAlpha(ink, alpha), 15, true,
                 TextAnchor.MiddleCenter);
         }
 

@@ -2,469 +2,37 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
-        private sealed class Path
-        {
-            private readonly List<Vector2> points = new();
-            private readonly List<float> lengths = new();
-            private readonly int retraceLimit;
-            internal readonly float Distance;
-
-            internal Path(IReadOnlyList<Vector2> source, bool roundCorners = true, int firstRoundedPoint = 1,
-                int lastRoundedPoint = int.MaxValue, int retraceToWaypoint = 0)
-            {
-                points.Add(source[0]);
-                for (int i = 1; i < source.Count - 1; i++)
-                {
-                    // Match the waypoint to the sampled path after rounding earlier corners.
-                    if (i == retraceToWaypoint) retraceLimit = points.Count;
-                    Vector2 pivot = source[i];
-                    if (!roundCorners || i < firstRoundedPoint || i > lastRoundedPoint)
-                    {
-                        points.Add(pivot);
-                        continue;
-                    }
-                    float radius = Mathf.Min(12, Vector2.Distance(pivot, source[i - 1]) * .28f,
-                        Vector2.Distance(pivot, source[i + 1]) * .28f);
-                    Vector2 entry = pivot + (source[i - 1] - pivot).normalized * radius;
-                    Vector2 exit = pivot + (source[i + 1] - pivot).normalized * radius;
-                    points.Add(entry);
-                    for (int sample = 1; sample < 4; sample++)
-                    {
-                        float t = sample * .25f;
-                        points.Add(Vector2.Lerp(Vector2.Lerp(entry, pivot, t), Vector2.Lerp(pivot, exit, t), t));
-                    }
-                    points.Add(exit);
-                }
-                if (retraceToWaypoint == source.Count - 1) retraceLimit = points.Count;
-                points.Add(source[source.Count - 1]);
-                lengths.Add(0);
-                for (int i = 1; i < points.Count; i++)
-                {
-                    Distance += Vector2.Distance(points[i - 1], points[i]);
-                    lengths.Add(Distance);
-                }
-            }
-
-            internal Vector2 At(float fraction, out float heading)
-            {
-                float offset = Mathf.Clamp01(fraction) * Distance;
-                int end = 1;
-                while (end < points.Count - 1 && lengths[end] < offset) end++;
-                float t = Mathf.InverseLerp(lengths[end - 1], lengths[end], offset);
-                Vector2 direction = Vector2.Lerp(points[end] - points[end - 1],
-                    points[Mathf.Min(points.Count - 1, end + 1)] - points[end], t * .6f);
-                heading = Mathf.Atan2(direction.x, -direction.y) * Mathf.Rad2Deg;
-                return Vector2.Lerp(points[end - 1], points[end], t);
-            }
-
-            internal List<Vector2> Retrace(float fraction, float maxY)
-            {
-                var route = new List<Vector2> { At(fraction, out _) };
-                float distance = fraction * Distance;
-                for (int i = points.Count - 2; i >= retraceLimit; i--)
-                {
-                    if (lengths[i] >= distance) continue;
-                    Vector2 point = points[i];
-                    if (point.y > maxY)
-                    {
-                        Vector2 previous = route[route.Count - 1];
-                        if (previous.y < maxY)
-                            route.Add(Vector2.Lerp(previous, point, Mathf.InverseLerp(previous.y, point.y, maxY)));
-                        break;
-                    }
-                    route.Add(point);
-                }
-                return route;
-            }
-        }
-
-        private readonly List<DispatchMotion> flights = new();
-        private readonly List<GrainWalk> walks = new();
-        private readonly List<Placement> landedAnts = new();
-        private readonly List<float> holeDustTimes = new();
-        private readonly float[] nextWalkAt = new float[AntColors.Length];
-        private const float HoleDustDuration = .32f;
-        private const float GroundTravelDurationScale = 1.18f;
-        private const float DeliveryFloorY = FormationTop + 27;
-        private const float DeliverySideClearance = 38;
-        private const float DeliveryPortOffset = 6;
-        private ulong reservedGrains;
-        private float animationTime;
-        private bool IsAnimating => flights.Count > 0 || walks.Count > 0;
-
-        private sealed class DispatchMotion
-        {
-            internal const float DescentTime = .26f, DropTime = .59f, JumpTime = .235f, DepartureTime = .20f;
-            internal const float JumpHeadway = .105f;
-            private const float FastHeadway = .073f;
-            private const float ArrivalTime = .15f, ExitPressTime = .14f, DropInterval = .085f;
-            internal readonly Dispatch Dispatch;
-            internal readonly int Exit, Slot;
-            internal readonly char Color;
-            internal readonly Path[] Runs;
-            internal readonly Vector2[] Landings;
-            internal readonly float[] RunStarts, RunDurations;
-            private readonly float[] dropTimes;
-            internal readonly float RunsEnd, ShipAppears, ShipParked, DropsEnd;
-            internal float LastJumpAt => RunsEnd - JumpTime;
-            internal readonly Vector2 Hole, ShipTarget;
-            internal readonly float ShipBaseScale, TouchdownY;
-            private readonly float shipHover;
-            internal float Elapsed;
-            private int landed;
-
-            internal DispatchMotion(Dispatch dispatch, int exit, int holeCell, float earliestJump, int waitingSlotCount)
-            {
-                Dispatch = dispatch;
-                Exit = exit;
-                Slot = dispatch.Arrivals[0].Slot;
-                Color = dispatch.Arrivals[0].Color;
-                Runs = new Path[dispatch.Group.Ants.Count];
-                RunStarts = new float[Runs.Length];
-                RunDurations = new float[Runs.Length];
-                dropTimes = new float[Runs.Length];
-                Hole = CellRect(holeCell).center;
-                Landings = new Vector2[dispatch.Arrivals.Count];
-                for (int i = 0; i < Landings.Length; i++)
-                {
-                    Placement arrival = dispatch.Arrivals[i];
-                    Landings[i] = FormationSeat(arrival.Slot, arrival.Seat, waitingSlotCount);
-                }
-                float bayCenter = FormationSeat(Slot, 0, waitingSlotCount).x;
-                bool nearHole = Mathf.Abs(bayCenter - CollectionHoleCenter.x) < 36;
-                ShipTarget = new Vector2(bayCenter, FormationTop + (nearHole ? 8 : -3));
-                ShipBaseScale = nearHole ? .82f : 1;
-                TouchdownY = DeliveryFloorY + (nearHole ? 3 : 0);
-                shipHover = nearHole ? 3 : 7;
-                float nextJump = earliestJump;
-                for (int i = 0; i < Runs.Length; i++)
-                {
-                    var points = new List<Vector2>();
-                    for (int cell = dispatch.Group.Ants[i]; cell != holeCell; cell = dispatch.Group.Parents[cell])
-                        points.Add(CellRect(cell).center);
-                    points.Add(Vector2.Lerp(Hole, points[points.Count - 1], .32f));
-                    Runs[i] = new Path(points);
-                    RunDurations[i] = Mathf.Min(.445f, .195f + .036f * points.Count) * GroundTravelDurationScale;
-                    float jump = Mathf.Max(RunDurations[i], nextJump);
-                    RunStarts[i] = jump - RunDurations[i];
-                    RunsEnd = jump + JumpTime;
-                    nextJump = jump + (Runs.Length >= 7 && i > 0 ? FastHeadway : JumpHeadway);
-                }
-                ShipAppears = RunStarts[0] + RunDurations[0] + JumpTime + .025f;
-                ShipParked = ShipAppears + ArrivalTime;
-                float nextDrop = ShipParked;
-                for (int i = 0; i < dropTimes.Length; i++)
-                {
-                    float antReady = RunStarts[i] + RunDurations[i] + JumpTime;
-                    dropTimes[i] = Mathf.Max(nextDrop, antReady + .085f);
-                    nextDrop = dropTimes[i] + (Runs.Length >= 7 && i > 0 ? FastHeadway : DropInterval);
-                }
-                DropsEnd = dropTimes[dropTimes.Length - 1] + DropTime;
-            }
-
-            internal float ExitExpansion => 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01(Elapsed / ExitPressTime));
-            internal float DropAt(int index) => dropTimes[index];
-            internal int LandedCount => landed;
-            internal float Arrival => Mathf.SmoothStep(0, 1, Mathf.InverseLerp(ShipAppears, ShipParked, Elapsed));
-            internal float Departure => Mathf.SmoothStep(0, 1, Mathf.InverseLerp(DropsEnd, DropsEnd + DepartureTime, Elapsed));
-            internal bool ShipVisible => Elapsed >= ShipAppears && Elapsed < DropsEnd + DepartureTime;
-            internal float ShipOpacity => Arrival * (1 - Departure);
-            internal Vector2 ShipPosition => ShipTarget - new Vector2(0, shipHover * (1 - Arrival + Departure));
-            internal float ShipDrawScale => ShipBaseScale * Mathf.Lerp(.62f, 1, Arrival) * (1 - Departure * .24f);
-            internal Vector2 ShipPort => ShipPosition + new Vector2(0, DeliveryPortOffset * ShipDrawScale);
-
-            internal float BeamPowerAt(float time)
-            {
-                float opening = Mathf.InverseLerp(ShipParked - .08f, ShipParked + .04f, time);
-                float beamEnd = dropTimes[dropTimes.Length - 1] + DescentTime;
-                float closing = Mathf.InverseLerp(beamEnd, beamEnd + .09f, time);
-                return Mathf.SmoothStep(0, 1, opening) * (1 - Mathf.SmoothStep(0, 1, closing));
-            }
-
-            internal float DropPulseAt(float time)
-            {
-                for (int i = dropTimes.Length - 1; i >= 0; i--)
-                    if (time >= dropTimes[i]) return Mathf.Clamp01(1 - (time - dropTimes[i]) / .15f);
-                return 0;
-            }
-
-            internal bool Advance(float delta, List<Placement> landedAnts)
-            {
-                Elapsed += delta;
-                while (landed < Dispatch.Arrivals.Count && Elapsed >= DropAt(landed) + DropTime)
-                    landedAnts.Add(Dispatch.Arrivals[landed++]);
-                return Elapsed >= DropsEnd + DepartureTime;
-            }
-        }
-
-        private readonly struct TileBite
-        {
-            internal readonly int TileIndex;
-            internal readonly Vector2 Stance, Target;
-            internal readonly Path Walk;
-            internal readonly float StartsAt, ArrivesAt, LungeAt, HitAt, EndsAt;
-            internal float Heading => Mathf.Atan2(Target.x - Stance.x, Stance.y - Target.y) * Mathf.Rad2Deg;
-
-            internal TileBite(int tileIndex, Vector2 stance, Vector2 target, Path walk, float startsAt, float tempo, bool first)
-            {
-                TileIndex = tileIndex;
-                Stance = stance;
-                Target = target;
-                Walk = walk;
-                StartsAt = startsAt;
-                const float eatingWalkSpeed = 96f;
-                ArrivesAt = startsAt + (walk == null ? 0 : walk.Distance / eatingWalkSpeed);
-                const float eatingDurationScale = 1.4f;
-                LungeAt = ArrivesAt + (first ? .12f * eatingDurationScale : walk == null ? .075f : 0);
-                HitAt = LungeAt + (first ? .058f : tempo * .38f) * eatingDurationScale;
-                EndsAt = HitAt + Mathf.Max(.10f, (first ? .085f : tempo * .62f) * eatingDurationScale);
-            }
-        }
-
-        private sealed class GrainWalk
-        {
-            private const float HoleEntryHeadway = .13f, TakeoffDistance = 20;
-            internal const float WalkingAntSize = 16.5f, MandibleReach = WalkingAntSize * .365f;
-            internal const float EatingAntSize = 20f, EatingSizeTransition = .13f;
-            internal const float HopDuration = .22f, DiveDuration = .34f;
-            internal readonly Placement Ant;
-            internal readonly GrainContact Contact;
-            internal readonly Path Route, ReturnRoute;
-            internal readonly TileBite[] Bites;
-            internal readonly float StartedAt, Duration, ReturnAt;
-            internal float DiveAt, FinishedAt;
-            internal float SinkAt => DiveAt + HopDuration;
-            internal readonly float Approach;
-            internal int BitesEaten;
-
-            internal GrainWalk(Placement ant, GrainContact contact, PictureTile[] tiles, float startedAt, Vector2 from,
-                Rect pictureFrame, float? deliveryCenterX = null)
-            {
-                Ant = ant;
-                Contact = contact;
-                StartedAt = startedAt + (deliveryCenterX.HasValue ? .06f : 0);
-                float holeClearance = CollectionHoleFrame.width * .5f + WalkingAntSize * .5f + 2;
-                float figureApproachY = CollectionHoleCenter.y - holeClearance;
-                Vector2 entry = FigurePoint(contact.Route[0], pictureFrame);
-                entry.y = Mathf.Min(entry.y, figureApproachY);
-                float lane = CollectionHoleCenter.y + holeClearance;
-                float laneX = from.x;
-                var route = new List<Vector2> { from };
-                if (deliveryCenterX is float shipX)
-                {
-                    // Step around the hull at seat level before turning toward the figure.
-                    float direction = Mathf.Sign(from.x == shipX ? entry.x - shipX : from.x - shipX);
-                    laneX = shipX + direction * DeliverySideClearance;
-                    route.Add(new Vector2(laneX, from.y));
-                }
-                route.Add(new Vector2(laneX, lane));
-                float side = laneX < CollectionHoleCenter.x ? -1 : 1;
-                float bypass = CollectionHoleCenter.x + side * holeClearance;
-                float approachX = Mathf.Abs(laneX - CollectionHoleCenter.x) < holeClearance ? bypass : laneX;
-                if (approachX != laneX) route.Add(new Vector2(approachX, lane));
-                if (approachX != entry.x) route.Add(new Vector2(approachX, entry.y));
-                int entryIndex = route.Count;
-                route.Add(entry);
-                // The figure grid can extend below the hole. Join its route within the empty strip above the rim.
-                for (int i = 1; i < contact.Route.Length; i++)
-                {
-                    Vector2 point = FigurePoint(contact.Route[i], pictureFrame);
-                    point.y = Mathf.Min(point.y, figureApproachY);
-                    if (point != route[route.Count - 1]) route.Add(point);
-                }
-                Route = new Path(route, roundCorners: deliveryCenterX.HasValue, lastRoundedPoint: entryIndex - 2,
-                    retraceToWaypoint: entryIndex);
-                Approach = Mathf.Clamp01(1 - MandibleReach / Route.Distance);
-                Duration = Mathf.Clamp(.37f + (Route.Distance * Approach - 95) * .0025f, .31f, 1.25f) *
-                    GroundTravelDurationScale;
-                float tileSize = pictureFrame.width * tiles[0].Bounds.width;
-                Bites = PlanBites(tiles, tileSize, Route.At(1, out _), Route.At(Approach, out _),
-                    StartedAt + Duration, out List<Vector2> retreat);
-                ReturnAt = Bites[Bites.Length - 1].EndsAt;
-
-                // Wide paintings can extend their transparent frame past the hole. Turn within the clear strip above it.
-                Vector2 holeApproach = CollectionHoleCenter - new Vector2(0, TakeoffDistance + 9);
-                retreat.AddRange(Route.Retrace(Approach, holeApproach.y));
-                int rollIntoApproach = retreat.Count;
-                if (retreat[retreat.Count - 1] != holeApproach) retreat.Add(holeApproach);
-                retreat.Add(CollectionHoleCenter - new Vector2(0, TakeoffDistance));
-                ReturnRoute = new Path(retreat, firstRoundedPoint: rollIntoApproach);
-                DiveAt = ReturnAt + Mathf.Clamp(ReturnRoute.Distance / 202, .22f, .95f) * GroundTravelDurationScale;
-                FinishedAt = DiveAt + DiveDuration;
-            }
-
-            private static TileBite[] PlanBites(PictureTile[] tiles, float tileSize, Vector2 contact, Vector2 stance,
-                float startsAt, out List<Vector2> retreat)
-            {
-                var bites = new TileBite[tiles.Length];
-                var eatenFrom = new int[tiles.Length];
-                Array.Fill(eatenFrom, -2);
-                var walkParents = new int[tiles.Length];
-                var queue = new int[tiles.Length];
-                float stepSquared = tileSize * tileSize * 1.1f;
-                float tempo = Mathf.Clamp(.56f / tiles.Length, .04f, .096f);
-                int tileIndex = 0;
-                for (int i = 1; i < tiles.Length; i++)
-                    if ((tiles[i].Point - contact).sqrMagnitude < (tiles[tileIndex].Point - contact).sqrMagnitude)
-                        tileIndex = i;
-
-                bites[0] = new TileBite(tileIndex, stance, tiles[tileIndex].Point, null, startsAt, tempo, true);
-                eatenFrom[tileIndex] = -1;
-                for (int i = 1; i < bites.Length; i++)
-                {
-                    int previous = tileIndex;
-                    tileIndex = FindNextBite(tiles, previous, eatenFrom, walkParents, queue, stepSquared);
-                    int standIndex = walkParents[tileIndex];
-                    Path walk = null;
-                    if (standIndex != previous)
-                    {
-                        var steps = new List<Vector2>();
-                        for (int at = standIndex; at >= 0; at = walkParents[at]) steps.Add(tiles[at].Point);
-                        steps.Reverse();
-                        walk = new Path(steps, roundCorners: false);
-                    }
-                    bites[i] = new TileBite(tileIndex, tiles[standIndex].Point, tiles[tileIndex].Point,
-                        walk, bites[i - 1].EndsAt, tempo, false);
-                    eatenFrom[tileIndex] = standIndex;
-                }
-
-                // Return through the part of the figure this ant opened.
-                retreat = new List<Vector2>();
-                for (int at = tileIndex; at >= 0; at = eatenFrom[at]) retreat.Add(tiles[at].Point);
-                return bites;
-            }
-
-            private static int FindNextBite(PictureTile[] tiles, int from, int[] eatenFrom, int[] parents,
-                int[] queue, float stepSquared)
-            {
-                Array.Fill(parents, -2);
-                parents[from] = -1;
-                queue[0] = from;
-                int tail = 1;
-                for (int head = 0; head < tail; head++)
-                {
-                    int at = queue[head];
-                    for (int next = 0; next < tiles.Length; next++)
-                    {
-                        if (parents[next] != -2 || (tiles[next].Point - tiles[at].Point).sqrMagnitude > stepSquared) continue;
-                        parents[next] = at;
-                        if (eatenFrom[next] == -2) return next;
-                        queue[tail++] = next;
-                    }
-                }
-                throw new InvalidOperationException("An ant's matching tiles must share an edge.");
-            }
-
-            internal void SpaceHoleEntry(List<GrainWalk> activeWalks)
-            {
-                while (activeWalks.Exists(walk => Mathf.Abs(walk.DiveAt - DiveAt) < HoleEntryHeadway - .001f))
-                    DiveAt += HoleEntryHeadway;
-                FinishedAt = DiveAt + DiveDuration;
-            }
-        }
+        private AntPassageMotionState motion;
+        private MotionItems<DispatchMotion> flights => motion.Flights;
+        private MotionItems<GrainWalk> walks => motion.Walks;
+        private MotionItems<Placement> landedAnts => motion.LandedAnts;
+        private MotionItems<float> holeDustTimes => motion.HoleDustTimes;
+        private ulong reservedGrains => motion.ReservedGrains;
+        private float animationTime => motion.Time;
+        private bool IsAnimating => motion.IsAnimating;
 
         private void ResetAnimations()
         {
-            flights.Clear();
-            walks.Clear();
-            landedAnts.Clear();
-            holeDustTimes.Clear();
+            motion.Reset();
             Array.Fill(exitCoverLevels, float.NaN);
-            Array.Clear(nextWalkAt, 0, nextWalkAt.Length);
             Array.Clear(grainRevealedUntil, 0, grainRevealedUntil.Length);
             ResetPictureProgress();
-            reservedGrains = 0;
-            animationTime = 0;
         }
 
         private void UpdateAnimations(float delta)
         {
-            bool wasAnimating = IsAnimating;
-            float previousTime = animationTime;
-            animationTime += delta;
-            while (holeDustTimes.Count > 0 && animationTime - holeDustTimes[0] >= HoleDustDuration)
-                holeDustTimes.RemoveAt(0);
-            bool firstLanding = false;
-            for (int i = flights.Count - 1; i >= 0; i--)
-            {
-                DispatchMotion flight = flights[i];
-                float contact = flight.DropAt(0) + DispatchMotion.DescentTime;
-                firstLanding |= flight.Elapsed < contact && flight.Elapsed + delta >= contact;
-                if (flight.Advance(delta, landedAnts)) flights.RemoveAt(i);
-            }
-            if (firstLanding) PlayBoardTone(BoardTone.Arrival);
-
-            bool firstBite = false, clearedLoad = false;
-            ulong exposedBeforeBites = 0;
-            GrainLayers layers = null;
-            for (int i = walks.Count - 1; i >= 0; i--)
-            {
-                GrainWalk walk = walks[i];
-                int eatenBefore = walk.BitesEaten;
-                while (walk.BitesEaten < walk.Bites.Length && animationTime >= walk.Bites[walk.BitesEaten].HitAt)
-                    walk.BitesEaten++;
-                firstBite |= eatenBefore == 0 && walk.BitesEaten > 0;
-                if (eatenBefore < walk.Bites.Length && walk.BitesEaten == walk.Bites.Length)
-                {
-                    if (!clearedLoad)
-                    {
-                        layers = animalLayers[puzzle.Level];
-                        exposedBeforeBites = layers.Exposed(puzzle.RemainingGrains);
-                    }
-                    puzzle.Collect(walk.Contact.Grain);
-                    reservedGrains &= ~(1UL << walk.Contact.Grain);
-                    clearedLoad = true;
-                }
-                if (previousTime < walk.SinkAt && animationTime >= walk.SinkAt)
-                    holeDustTimes.Add(animationTime);
-                if (animationTime >= walk.FinishedAt) walks.RemoveAt(i);
-            }
-            if (clearedLoad)
-            {
-                ulong newlyExposed = layers.Exposed(puzzle.RemainingGrains) & ~exposedBeforeBites;
-                MarkRevealedGrains(newlyExposed);
-                for (int color = 0; color < ExitCount; color++)
-                {
-                    ulong colorGrains = ((1UL << puzzle.Definition.ColorCapacity[color]) - 1) <<
-                        puzzle.Definition.ColorOffsets[color];
-                    if ((newlyExposed & colorGrains) != 0 && (exposedBeforeBites & puzzle.RemainingGrains &
-                        ~reservedGrains & colorGrains) == 0) nextWalkAt[color] = animationTime;
-                }
-            }
-            if (firstBite) PlayPickupFeedback();
-            StartAvailableWalks();
-            if (wasAnimating && !IsAnimating)
-                puzzle.Finish(animalLayers[puzzle.Level]);
-        }
-
-        private void StartAvailableWalks()
-        {
-            if (landedAnts.Count == 0) return;
-            GrainLayers layers = animalLayers[puzzle.Level];
-            for (int index = 0; index < landedAnts.Count; index++)
-            {
-                Placement ant = landedAnts[index];
-                int color = AntColors.IndexOf(ant.Color);
-                if (animationTime < nextWalkAt[color]) continue;
-                if (!layers.TryGetContact(puzzle.RemainingGrains, color, out GrainContact contact, reservedGrains))
-                    continue;
-                landedAnts.RemoveAt(index--);
-                puzzle.Waiting.Remove(ant);
-                reservedGrains |= 1UL << contact.Grain;
-                PictureTile[] tiles = animalGrains[puzzle.Level][contact.Grain].Tiles;
-                Vector2 from = FormationSeat(ant.Slot, ant.Seat, puzzle.WaitingSlotCount);
-                float? deliveryCenterX = flights.Find(flight => flight.Slot == ant.Slot)?.ShipTarget.x;
-                var walk = new GrainWalk(ant, contact, tiles, animationTime, from,
-                    animalPictureFrames[puzzle.Level], deliveryCenterX);
-                walk.SpaceHoleEntry(walks);
-                walks.Add(walk);
-                nextWalkAt[color] = animationTime + .075f;
-            }
+            GrainLayers layers = animalLayers?[puzzle.Level];
+            Rect pictureFrame = animalPictureFrames?[puzzle.Level] ?? default;
+            MotionEvents events = motion.Advance(delta, puzzle, layers, pictureFrame);
+            if (events.FirstLanding) PlayBoardTone(BoardTone.Arrival);
+            if (events.NewlyExposed != 0) MarkRevealedGrains(events.NewlyExposed);
+            if (events.FirstBite) PlayPickupFeedback();
         }
 
         private void DrawFlights()
@@ -475,7 +43,7 @@ namespace SaucerAnts
                 if (DrawFlightAnts(flight, behindLip: true)) coveredExits |= 1 << flight.Exit;
             for (int exit = 0; exit < ExitCount; exit++)
                 if ((coveredExits & (1 << exit)) != 0)
-                    Texture(exitArtRects[exit], exitForegrounds[AntColors[exit]]);
+                    Texture(exitArtRects[exit], exitForegrounds[DisplayAntColor(AntColors[exit])]);
             foreach (DispatchMotion flight in flights)
                 if (ShouldDrawShip(flight)) DrawDeliveryShip(flight, hull: false);
             foreach (DispatchMotion flight in flights)
@@ -484,7 +52,9 @@ namespace SaucerAnts
                 for (int i = 0; i < flight.Dispatch.Arrivals.Count; i++)
                 {
                     float elapsed = flight.Elapsed - flight.DropAt(i);
-                    if (elapsed >= 0 && elapsed < DispatchMotion.DropTime) DrawLanding(flight, i, elapsed);
+                    if (elapsed >= 0 && elapsed < DispatchMotion.DropTime &&
+                        TryVisibleFormationPoint(flight.Dispatch.Arrivals[i], out Vector2 landing))
+                        DrawLanding(flight, i, elapsed, landing);
                 }
             }
         }
@@ -497,7 +67,7 @@ namespace SaucerAnts
 
         private bool DrawFlightAnts(DispatchMotion scene, bool behindLip)
         {
-            bool modeled = exitForegrounds.ContainsKey(scene.Color);
+            bool modeled = exitForegrounds.ContainsKey(DisplayAntColor(scene.Color));
             if (behindLip && !modeled) return false;
             Rect holeArt = exitArtRects[scene.Exit];
             Vector2 mouth = modeled ? holeArt.center + new Vector2(0, holeArt.height * ExitMouthOffsetY) : scene.Hole;
@@ -577,11 +147,17 @@ namespace SaucerAnts
             return true;
         }
 
-        private void DrawLanding(DispatchMotion scene, int index, float elapsed)
+        private bool TryVisibleFormationPoint(Placement ant, out Vector2 point)
+        {
+            int seat = motion.VisibleSeat(ant);
+            point = seat < 0 ? default : FormationSeat(ant.Slot, seat, puzzle.WaitingSlotCount);
+            return seat >= 0;
+        }
+
+        private void DrawLanding(DispatchMotion scene, int index, float elapsed, Vector2 landing)
         {
             const float dustDuration = .15f, seatSettleDuration = .08f;
             Vector2 origin = scene.ShipPort;
-            Vector2 landing = scene.Landings[index];
             Vector2 touchdown = new(origin.x + Mathf.Clamp((landing.x - origin.x) * .3f, -11, 11), scene.TouchdownY);
             float descent = Mathf.Clamp01(elapsed / DispatchMotion.DescentTime);
             float ground = Mathf.InverseLerp(DispatchMotion.DescentTime, DispatchMotion.DropTime, elapsed);
@@ -645,7 +221,7 @@ namespace SaucerAnts
                 DrawFootstepDust(walk.ReturnRoute, animationTime - walk.ReturnAt, walk.DiveAt - walk.ReturnAt, 1, .78f);
                 float firstImpact = (animationTime - walk.Bites[0].HitAt) / .18f;
                 if (firstImpact >= 0 && firstImpact < 1)
-                    DrawBiteCrumbs(walk.Bites[0].Target, firstImpact, Ink(walk.Ant.Color), first: true);
+                    DrawBiteCrumbs(walk.Bites[0].Target, firstImpact, DisplayInk(walk.Ant.Color), first: true);
                 if (animationTime < walk.DiveAt) DrawWalk(walk);
                 else if (animationTime < walk.SinkAt) DrawCollectionDive(walk);
             }
@@ -666,7 +242,7 @@ namespace SaucerAnts
             }
 
             float t = Mathf.Max(0, animationTime - walk.StartedAt);
-            Path route = walk.Route;
+            AntMotionPath route = walk.Route;
             float approach = Mathf.Clamp01(t / walk.Duration);
             Vector2 point = route.At(approach * walk.Approach, out float heading);
             float reachPose = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.90f, 1, approach));
@@ -710,7 +286,7 @@ namespace SaucerAnts
             if (animationTime >= bite.HitAt)
             {
                 DrawBittenTile(grain, bite.TileIndex, point + forward * (.365f * biteSize), swallow);
-                if (index != 0) DrawBiteCrumbs(bite.Target, swallow, Ink(walk.Ant.Color));
+                if (index != 0) DrawBiteCrumbs(bite.Target, swallow, DisplayInk(walk.Ant.Color));
             }
             float nod = reach * (1 - swallow);
             float heading = bite.Heading;
@@ -773,7 +349,7 @@ namespace SaucerAnts
             float exposedHeight = Mathf.Clamp(clip - point.y + height * .5f, 0, height);
             if (exposedHeight == 0) return;
             float gait = walk.ReturnRoute.Distance / 12 + .7f * Mathf.Min(flight, .24f);
-            Rect uv = AntPoseUv(walk.Ant.Color, gait, 180, out float rotation);
+            Rect uv = AntPoseUv(DisplayAntColor(walk.Ant.Color), gait, 180, out float rotation);
             float visibleFraction = exposedHeight / height;
             Rect exposed = new(point.x - width * .5f, point.y - height * .5f, width, exposedHeight);
             Matrix4x4 original = GUI.matrix;
@@ -802,7 +378,7 @@ namespace SaucerAnts
             float now = animationTime + resultTime;
             foreach (float startedAt in holeDustTimes)
             {
-                float progress = (now - startedAt) / HoleDustDuration;
+                float progress = (now - startedAt) / AntPassageMotionState.HoleDustDuration;
                 if (progress >= 1) continue;
                 float spread = Ease(progress);
                 float alpha = 1 - Ease(progress);
@@ -840,7 +416,7 @@ namespace SaucerAnts
             }
         }
 
-        private static void DrawFootstepDust(Path path, float elapsed, float duration, float travel, float scale)
+        private static void DrawFootstepDust(AntMotionPath path, float elapsed, float duration, float travel, float scale)
         {
             const float lifetime = .22f;
             const float stepInterval = .075f;
@@ -913,7 +489,7 @@ namespace SaucerAnts
                 PanelRect(Centered(point + new Vector2(0, DeliveryPortOffset), 10, 2.5f), light, 2);
             }
 
-            Color marker = Ink(color);
+            Color marker = DisplayInk(color);
             marker.a = alpha;
             for (int light = -2; light <= 2; light++)
             {
@@ -1026,7 +602,7 @@ namespace SaucerAnts
             int width = PosesPerHeading * antPoseSize;
             if (directionalAntPoses)
             {
-                antPoseAtlas = Upload(width * AntHeadingCount, antPoseSize * AntColors.Length, pixels);
+                antPoseAtlas = Upload(width * AntHeadingCount, antPoseSize * DisplayAntColors.Length, pixels);
                 return;
             }
 
@@ -1036,14 +612,14 @@ namespace SaucerAnts
             Release(sheet);
             int rowSize = width * antPoseSize;
             var rowPixels = new Color32[rowSize];
-            pixels = new Color32[rowSize * AntColors.Length];
-            for (int row = 0; row < AntColors.Length; row++)
+            pixels = new Color32[rowSize * DisplayAntColors.Length];
+            for (int row = 0; row < DisplayAntColors.Length; row++)
             {
                 Array.Copy(source, (sourceRows - row % sourceRows - 1) * rowSize, rowPixels, 0, rowSize);
-                if (row >= sourceRows) MatchTintPixels(rowPixels, Ink(AntColors[row]), 1.12f, .12f);
-                Array.Copy(rowPixels, 0, pixels, (AntColors.Length - row - 1) * rowSize, rowSize);
+                if (row >= sourceRows) MatchTintPixels(rowPixels, Ink(DisplayAntColors[row]), 1.12f, .12f);
+                Array.Copy(rowPixels, 0, pixels, (DisplayAntColors.Length - row - 1) * rowSize, rowSize);
             }
-            antPoseAtlas = Upload(width, antPoseSize * AntColors.Length, pixels);
+            antPoseAtlas = Upload(width, antPoseSize * DisplayAntColors.Length, pixels);
         }
 
         private static float SurfaceGrain(int x, int y)

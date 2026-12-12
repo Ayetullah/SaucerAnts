@@ -8,13 +8,23 @@ namespace SaucerAnts
         private const int FirstArchivedSpecimen = 40;
         internal enum Habitat { Stone, Canopy, Water, Meadow, Burrow }
         internal enum Outline { Natural, Tail, Legs, Shell, Scales }
+        internal enum FigureTheme
+        {
+            Animal, UnitedStates, Germany, Ireland, Cottage, Strawberry, Lighthouse, Pizza,
+            Rocket, Cupcake, Gift, Camera, Sailboat, MushroomHouse
+        }
         internal readonly struct Definition
         {
             internal readonly int Specimen;
             internal readonly string LayerOrder, Yard, Artwork;
-            internal readonly int[] ExitCells, ColorCapacity, ColorOffsets;
+            internal readonly FigureTheme Theme;
+            private readonly int[] exitCells, colorCapacity, colorOffsets;
+            internal ReadOnlySpan<int> ExitCells => exitCells;
+            internal ReadOnlySpan<int> ColorCapacity => colorCapacity;
+            internal ReadOnlySpan<int> ColorOffsets => colorOffsets;
             internal readonly int TotalGrains;
-            internal readonly BoardObstacle[] Obstacles;
+            private readonly BoardObstacle[] obstacles;
+            internal ReadOnlySpan<BoardObstacle> Obstacles => obstacles;
             internal readonly ulong FullFigure;
 
             internal Definition(int specimen, string layerOrder, string layout, string artwork = null,
@@ -23,10 +33,11 @@ namespace SaucerAnts
                 Specimen = specimen;
                 LayerOrder = layerOrder;
                 Artwork = artwork;
-                Obstacles = obstacles ?? Array.Empty<BoardObstacle>();
-                ExitCells = new int[layerOrder.Length];
-                ColorCapacity = new int[ExitCells.Length];
-                ColorOffsets = new int[ExitCells.Length];
+                Theme = FigureTheme.Animal;
+                this.obstacles = obstacles == null ? Array.Empty<BoardObstacle>() : (BoardObstacle[])obstacles.Clone();
+                exitCells = new int[layerOrder.Length];
+                colorCapacity = new int[exitCells.Length];
+                colorOffsets = new int[exitCells.Length];
 
                 char[] yard = layout.ToCharArray();
                 for (int cell = 0; cell < yard.Length; cell++)
@@ -36,21 +47,45 @@ namespace SaucerAnts
                     int color = AntColors.IndexOf(char.ToUpperInvariant(symbol));
                     if (char.IsLower(symbol))
                     {
-                        ExitCells[color] = cell;
+                        exitCells[color] = cell;
                         yard[cell] = Empty;
                     }
-                    else ColorCapacity[color]++;
+                    else colorCapacity[color]++;
                 }
                 Yard = new string(yard);
 
                 int total = 0;
-                for (int color = 0; color < ColorCapacity.Length; color++)
+                for (int color = 0; color < colorCapacity.Length; color++)
                 {
-                    ColorOffsets[color] = total;
-                    total += ColorCapacity[color];
+                    colorOffsets[color] = total;
+                    total += colorCapacity[color];
                 }
                 TotalGrains = total;
                 FullFigure = (1UL << total) - 1;
+            }
+
+            internal Definition(int specimen, Definition board, FigureTheme theme)
+            {
+                this = board;
+                Specimen = specimen;
+                Theme = theme;
+                Artwork = null;
+            }
+
+            internal string FlagPalette => Theme switch
+            {
+                FigureTheme.UnitedStates => "RAN",
+                FigureTheme.Germany => "KRL",
+                FigureTheme.Ireland => "GAP",
+                _ => null
+            };
+
+            internal char DisplayColor(char color)
+            {
+                string palette = FlagPalette;
+                if (palette == null) return color;
+                int index = AntColors.IndexOf(color);
+                return (uint)index < palette.Length ? palette[index] : color;
             }
         }
 
@@ -336,7 +371,7 @@ namespace SaucerAnts
         };
 
         // Specimen IDs stay fixed for saved games. This list controls the order players see.
-        // Keep the Puppy tutorial first. Sort color groups by moves, blocked choices, and occupied bays.
+        // Keep the tutorial yard first. Sort color groups by moves, blocked choices, and occupied bays.
         private static readonly int[] CampaignOrder =
         {
             0, 1, 3, 2, 5,
@@ -363,9 +398,42 @@ namespace SaucerAnts
             36, 37, 39
         };
 
+        private static readonly Definition[] Campaign = BuildCampaign();
+
+        private static Definition[] BuildCampaign()
+        {
+            var campaign = new Definition[CampaignOrder.Length];
+            for (int level = 0; level < campaign.Length; level++)
+                campaign[level] = Specimens[CampaignOrder[level]];
+
+            SetTheme(1, FigureTheme.UnitedStates);
+            SetTheme(5, FigureTheme.Cottage);
+            SetTheme(8, FigureTheme.Germany, boardSpecimen: 1);
+            SetTheme(10, FigureTheme.Strawberry);
+            SetTheme(13, FigureTheme.Lighthouse);
+            SetTheme(15, FigureTheme.Ireland, boardSpecimen: 2);
+            SetTheme(18, FigureTheme.Pizza);
+            SetTheme(21, FigureTheme.Rocket);
+            SetTheme(24, FigureTheme.Cupcake);
+            SetTheme(27, FigureTheme.Gift);
+            SetTheme(30, FigureTheme.Camera);
+            SetTheme(34, FigureTheme.Sailboat);
+            SetTheme(38, FigureTheme.MushroomHouse);
+            return campaign;
+
+            void SetTheme(int level, FigureTheme theme, int boardSpecimen = -1)
+            {
+                int index = level - 1;
+                Definition original = campaign[index];
+                Definition board = boardSpecimen < 0 ? original : Specimens[boardSpecimen];
+                campaign[index] = new Definition(original.Specimen, board, theme);
+            }
+        }
+
         internal static int Count => CampaignOrder.Length;
         internal static ulong ArchivedSpecimenMask => ((1UL << Specimens.Length) - 1) & ~((1UL << FirstArchivedSpecimen) - 1);
-        internal static Definition Get(int level) => Specimens[CampaignOrder[level]];
+        internal static Definition Get(int level) => Campaign[level];
+        internal static Definition OriginalBoard(int level) => Specimens[CampaignOrder[level]];
         internal static int LevelForSpecimen(int specimen) => System.Array.IndexOf(CampaignOrder, specimen);
         internal static bool TryGetArchivedSpecimen(int specimen, out Definition definition)
         {
@@ -403,7 +471,23 @@ namespace SaucerAnts
             return levels;
         }
 
-        internal static string FigureName(int level) => FigureNames[Get(level).Specimen];
+        internal static string FigureName(int level) => Get(level).Theme switch
+        {
+            FigureTheme.UnitedStates => "U.S. Flag",
+            FigureTheme.Germany => "German Flag",
+            FigureTheme.Ireland => "Irish Flag",
+            FigureTheme.Cottage => "Garden Cottage",
+            FigureTheme.Strawberry => "Strawberry",
+            FigureTheme.Lighthouse => "Lighthouse",
+            FigureTheme.Pizza => "Pizza Slice",
+            FigureTheme.Rocket => "Toy Rocket",
+            FigureTheme.Cupcake => "Cupcake",
+            FigureTheme.Gift => "Gift Box",
+            FigureTheme.Camera => "Camera",
+            FigureTheme.Sailboat => "Sailboat",
+            FigureTheme.MushroomHouse => "Mushroom House",
+            _ => FigureNames[Get(level).Specimen]
+        };
 
         internal static Habitat GardenHabitat(int level) => Get(level).Specimen switch
         {

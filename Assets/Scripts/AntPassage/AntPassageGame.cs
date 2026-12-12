@@ -2,29 +2,25 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
     [ExecuteAlways]
     public sealed partial class AntPassageGame : MonoBehaviour
     {
-        private const float Width = 390, Height = 824;
-        private const float BoardTopShift = 32;
-        private const float FormationTop = 328 + BoardTopShift, FormationTrayWidth = 72, FormationTrayHeight = 67;
-        private const float FormationAntSize = 11.5f;
-        private const float ArenaTop = 72 + BoardTopShift, ArenaBottom = 406 + BoardTopShift;
-        private const float CellPitchX = 45, CellPitchY = 42.5f - BoardTopShift / Rows, YardAntSize = 34;
         private static readonly Color Page = Hex(0xF7F2E7), Panel = Hex(0xFFFBF3), Line = Hex(0xC8BBA4),
             TextColor = Hex(0x19383E), Muted = Hex(0x506863), WarmGold = Hex(0xF4CD88);
         private static readonly Rect ResetButton = new(12, 10, 44, 44);
         private static readonly Rect BoardLevelLabel = new(128, 10, 134, 36);
-        private static readonly string[] WaitingCountText = BuildWaitingCountText();
+        private static readonly string[] SmallNumberText = BuildSmallNumberText();
         private static readonly Rect ArenaFloor = new(23, 104 + BoardTopShift, 344, 170);
-        private static readonly Rect Ground = new(12, ArenaBottom + 10, 366, 390 - BoardTopShift);
 
+        private readonly IAntPassageSave save = new UnityAntPassageSave();
         private AntPassagePuzzle puzzle;
         private string boardLevelText;
-        private readonly Dictionary<int, Vector2> touchPresses = new();
+        private AntPassagePointerInput pointerInput;
+        private AntPassageAudio gameAudio;
         private readonly Rect[] exitArtRects = new Rect[AntColors.Length];
         private const int GaitFrameCount = 8;
         private readonly Dictionary<char, Texture2D> exits = new();
@@ -32,13 +28,17 @@ namespace SaucerAnts
         private GUIStyle type;
         private float scale = 1;
         private Vector2 origin;
-        private int keyboardExit = -1, pressedExit = -1, touchPreviewId = -1;
+        private int keyboardExit = -1, pressedExit = -1;
         private Vector2 press, pointerPosition;
         private bool playSession, pressInside, pointerHeld;
         private int ExitCount => puzzle.Definition.ExitCells.Length;
 
         private void OnEnable()
         {
+            motion ??= new AntPassageMotionState(grain => animalGrains[puzzle.Level][grain].Tiles);
+            gameAudio ??= new AntPassageAudio(gameObject, name => Resources.Load<AudioClip>(AudioPath + name));
+            pointerInput ??= new AntPassagePointerInput(ToDesign, BeginPress, TrackPress, Activate, EndPress,
+                () => pointerHeld ? press : null);
             playSession = Application.IsPlaying(gameObject);
             InitializeInterface();
         }
@@ -49,6 +49,9 @@ namespace SaucerAnts
             ReleaseSplashAnimation();
             ReleaseChapterArt();
             ReleaseFrontEndArt();
+            Release(levelLockShackle);
+            Release(levelLockBody);
+            levelLockShackle = levelLockBody = null;
             Release(splashArtwork);
             Release(splashMasks);
             splashArtwork = splashMasks = null;
@@ -84,10 +87,10 @@ namespace SaucerAnts
             ResetAnimations();
             ResetBoardCues();
             ResetBoardGuide();
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             keyboardExit = -1;
             EndPress();
-            if (pickupAudio != null) pickupAudio.Stop();
+            gameAudio?.StopEffects();
         }
 
         private void Measure()
@@ -113,38 +116,7 @@ namespace SaucerAnts
             Measure();
             AdvanceInterface(Time.unscaledDeltaTime);
 
-            if (Input.touchCount > 0)
-            {
-                for (int i = 0; i < Input.touchCount; i++)
-                {
-                    Touch touch = Input.GetTouch(i);
-                    Vector2 point = ToDesign(touch.position);
-                    if (touch.phase == TouchPhase.Began && BeginPress(point))
-                    {
-                        touchPresses[touch.fingerId] = point;
-                        touchPreviewId = touch.fingerId;
-                    }
-                    if (!touchPresses.TryGetValue(touch.fingerId, out Vector2 start)) continue;
-                    if (touch.phase == TouchPhase.Ended) Activate(start, point);
-                    if (touch.phase is TouchPhase.Ended or TouchPhase.Canceled)
-                    {
-                        touchPresses.Remove(touch.fingerId);
-                        if (touch.fingerId == touchPreviewId) EndPress();
-                    }
-                    else if (touch.fingerId == touchPreviewId) TrackPress(point);
-                }
-                return;
-            }
-            if (Application.isMobilePlatform) return;
-
-            Vector2 cursor = ToDesign(Input.mousePosition);
-            if (Input.GetMouseButtonDown(0)) BeginPress(cursor);
-            if (Input.GetMouseButton(0)) TrackPress(cursor);
-            if (Input.GetMouseButtonUp(0))
-            {
-                if (pointerHeld) Activate(press, cursor);
-                EndPress();
-            }
+            if (pointerInput.Poll()) return;
             if (HandleInterfaceKeys()) return;
             if (Input.GetKeyDown(KeyCode.Tab))
             {
@@ -163,7 +135,7 @@ namespace SaucerAnts
         private void OnApplicationFocus(bool focused)
         {
             if (focused) return;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
         }
 
@@ -195,7 +167,7 @@ namespace SaucerAnts
         private void EndPress()
         {
             pressedExit = -1;
-            touchPreviewId = -1;
+            pointerInput?.ClearPreview();
             pressInside = false;
             pointerHeld = false;
         }
@@ -226,7 +198,7 @@ namespace SaucerAnts
             if (dispatch == null)
             {
                 SetExitCue(exit, puzzle.IsExitLocked(exit) ? ExitCue.Locked :
-                    puzzle.Reach(exit).Ants.Count > 0 ? ExitCue.NoRoom : ExitCue.NoPath);
+                    puzzle.HasReachableAnt(exit) ? ExitCue.NoRoom : ExitCue.NoPath);
                 PlayBoardTone(BoardTone.Denied);
                 return false;
             }
@@ -238,7 +210,7 @@ namespace SaucerAnts
                     earliestJump = Mathf.Max(earliestJump, active.LastJumpAt + DispatchMotion.JumpHeadway - active.Elapsed);
             var flight = new DispatchMotion(dispatch, exit, puzzle.Definition.ExitCells[exit], earliestJump,
                 puzzle.WaitingSlotCount);
-            flights.Add(flight);
+            motion.AddFlight(flight);
             BeginBoardGuideDispatch(flight);
             SetExitCue(exit, ExitCue.Sent);
             PlayBoardTone(BoardTone.Send);
@@ -316,9 +288,7 @@ namespace SaucerAnts
         private int PreviewWaitingTray(int exit, Group group)
         {
             EnsureFigure(puzzle.Level);
-            int waiting = 0;
-            foreach (Placement ant in puzzle.Waiting)
-                if (ant.Color == AntColors[exit]) waiting++;
+            int waiting = puzzle.WaitingCount(AntColors[exit]);
             ulong grains = animalLayers[puzzle.Level].PreviewContacts(puzzle.RemainingGrains, exit,
                 reservedGrains, waiting, group.Ants.Count);
             int collecting = 0;
@@ -354,7 +324,11 @@ namespace SaucerAnts
             foreach (DispatchMotion flight in flights) DrawFlightShadow(flight);
             DrawTrayCues();
             foreach (Placement ant in landedAnts)
-                DrawAnt(FormationSeat(ant.Slot, ant.Seat, slotCount), ant.Color, FormationAntSize);
+                if (TryVisibleFormationPoint(ant, out Vector2 point))
+                {
+                    float reveal = Ease(Mathf.InverseLerp(.07f, .18f, motion.SeatRevealAge(ant)));
+                    if (reveal > 0) DrawAnt(point, ant.Color, FormationAntSize, alpha: reveal);
+                }
             for (int slot = 0; slot < slotCount; slot++)
             {
                 Rect tray = ActiveFormationTray(slot);
@@ -362,12 +336,12 @@ namespace SaucerAnts
                 int remaining = puzzle.FreeWaitingSpace(slot);
                 Color fill = remaining == 0 ? Hex(0x8C5133) : Hex(0xFAF5E8);
                 PanelRect(badge, fill, 5);
-                Label(badge, WaitingCountText[remaining], remaining == 0 ? Panel : TextColor,
+                Label(badge, SmallNumberText[remaining], remaining == 0 ? Panel : TextColor,
                     10, true, TextAnchor.MiddleCenter);
             }
         }
 
-        private static string[] BuildWaitingCountText()
+        private static string[] BuildSmallNumberText()
         {
             var labels = new string[SlotCapacity + 1];
             for (int count = 0; count < labels.Length; count++)
@@ -381,21 +355,21 @@ namespace SaucerAnts
             Rect bed = new(Ground.x + 3, Ground.y + 3, Ground.width - 6, Ground.height - 6);
             GUI.DrawTexture(bed, soil, ScaleMode.StretchToFill, true, 0, WithAlpha(Color.white, .5f), 0, 12);
 
-            for (int cell = 0; cell < puzzle.Cells.Length; cell++)
+            for (int cell = 0; cell < Columns * Rows; cell++)
             {
                 Rect rect = CellRect(cell);
-                char color = puzzle.Cells[cell];
+                char color = puzzle.ColorAt(cell);
                 bool occupied = color != Empty;
                 BoardObstacle obstacle = puzzle.ObstacleAt(cell);
                 int remaining = puzzle.ObstacleRemaining(obstacle);
                 bool hidden = remaining > 0 && obstacle.Kind == ObstacleKind.Hidden;
                 bool frozen = remaining > 0 && obstacle.Kind == ObstacleKind.Frozen;
-                bool preview = occupied && highlight != null && highlight.Ants.Contains(cell);
+                bool preview = occupied && highlight != null && highlight.Contains(cell);
                 Color tile = Hex(0xFCF8EE);
                 if (hidden) tile = Hex(0xE7E9ED);
                 else if (frozen) tile = Hex(0xDBF2FA);
-                else if (occupied) tile = Color.Lerp(tile, Ink(color), preview ? .20f : .07f);
-                Color edge = preview ? Color.Lerp(Hex(0xB29A71), Ink(color), .64f) : Hex(0xE4DCCC);
+                else if (occupied) tile = Color.Lerp(tile, DisplayInk(color), preview ? .20f : .07f);
+                Color edge = preview ? Color.Lerp(Hex(0xB29A71), DisplayInk(color), .64f) : Hex(0xE4DCCC);
                 if (frozen) edge = Hex(0x78B5CF);
                 Box(rect, tile, edge, 4);
                 if (occupied) DrawAnt(rect.center, hidden ? 'K' : color, preview ? YardAntSize + 2 : YardAntSize,
@@ -417,7 +391,7 @@ namespace SaucerAnts
                 }
                 bool sending = flight != null && flight.Elapsed < flight.RunsEnd;
                 float pressAmount = enabled && pressInside && pressedExit == exit ? 1 : flight?.ExitExpansion ?? 0;
-                Color accent = Ink(color);
+                Color accent = DisplayInk(color);
                 Color fill = Color.Lerp(Hex(0xFFF7E5), accent, Mathf.Lerp(.22f, .38f, pressAmount));
                 Color edge = enabled
                     ? Color.Lerp(Hex(0xBE9961), accent, Mathf.Lerp(.33f, .65f, pressAmount))
@@ -427,15 +401,17 @@ namespace SaucerAnts
                 Vector2 offset = new(ExitNudge(exit), 0);
                 Rect art = Centered(rect.center + offset, size, size);
                 exitArtRects[exit] = art;
-                Texture(art, exits[color]);
+                Texture(art, exits[DisplayAntColor(color)]);
                 DrawExitCover(exit, art, accent, enabled || sending);
                 if (enabled && CanUseBoard) DrawReadyExitRim(art, accent, pressAmount);
                 BoardObstacle key = puzzle.ObstacleAt(puzzle.Definition.ExitCells[exit]);
                 if (key.Kind == ObstacleKind.Key && puzzle.ObstacleRemaining(key) > 0)
-                    DrawExitKey(art, Ink(AntColors[key.Target]));
+                    DrawExitKey(art, DisplayInk(AntColors[key.Target]));
                 if (puzzle.IsExitLocked(exit)) DrawExitLock(art);
-                DrawExitCue(exit, rect, art);
             }
+
+            for (int exit = 0; exit < ExitCount; exit++)
+                DrawExitCue(exit, ExitRect(exit), exitArtRects[exit]);
             DrawObstaclePulses();
         }
 
@@ -473,8 +449,6 @@ namespace SaucerAnts
         }
 
         private static Rect Centered(Vector2 center, float w, float h) => new(center.x - w * .5f, center.y - h * .5f, w, h);
-        private static Rect CellRect(int index) => new(Ground.x + 3.8f + index % Columns * CellPitchX,
-            Ground.y + 4 + index / Columns * CellPitchY, 44, CellPitchY - 1);
         private Rect ExitRect(int exit) => CellRect(puzzle.Definition.ExitCells[exit]);
 
         private int ExitAt(Vector2 point)
@@ -493,23 +467,16 @@ namespace SaucerAnts
             return nearest;
         }
 
-        private static readonly int[] FormationFiles = { 0, -1, 1, -2, 2 };
-        private static Vector2 FormationPoint(int slot, int position) => FormationSeat(slot, position, SlotCount);
-
-        private static Vector2 FormationSeat(int slot, int position, int waitingSlotCount)
-        {
-            float center = waitingSlotCount > SlotCount ? 60 + slot * 90 : 96 + slot * 99;
-            float x = center + FormationFiles[position % FormationFiles.Length] * 12;
-            float y = FormationTop + 7 + position / FormationFiles.Length * 10.6f;
-            return new Vector2(x, y);
-        }
+        private const string DisplayAntColors = AntColors + "A";
         private static readonly Color[] MatchColors =
         {
             Hex(0xEE7734), Hex(0x56B9F2), Hex(0x79CB3B), Hex(0xDC3A52), Hex(0x985BD9),
             Hex(0x44D8BF), Hex(0xEEC743), Hex(0x19644A), Hex(0x4B4A57), Hex(0xF5E6AE),
-            Hex(0x303E9F), Hex(0x8B5339), Hex(0xF498B6)
+            Hex(0x303E9F), Hex(0x8B5339), Hex(0xF498B6), Hex(0xF5F5F1)
         };
-        private static Color Ink(char color) => MatchColors[AntColors.IndexOf(color)];
+        private char DisplayAntColor(char color) => puzzle.Definition.DisplayColor(color);
+        private Color DisplayInk(char color) => Ink(DisplayAntColor(color));
+        private static Color Ink(char color) => MatchColors[DisplayAntColors.IndexOf(color)];
         private static Color Hex(uint color) => new Color32((byte)(color >> 16), (byte)(color >> 8), (byte)color, 255);
 
         private static void PanelRect(Rect rect, Color color, float radius) =>
@@ -524,6 +491,7 @@ namespace SaucerAnts
 
         private static void Texture(Rect rect, Texture2D texture, float alpha = 1)
         {
+            if (texture == null || alpha <= 0) return;
             Color old = GUI.color;
             GUI.color = new Color(1, 1, 1, alpha);
             GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true);
@@ -551,7 +519,7 @@ namespace SaucerAnts
         private void DrawAnt(Vector2 point, char ink, float size, float angle = 0, float alpha = 1,
             float gait = -1, float antennaTurn = 0)
         {
-            Rect uv = AntPoseUv(ink, gait, angle + antennaTurn * .13f, out float rotation);
+            Rect uv = AntPoseUv(DisplayAntColor(ink), gait, angle + antennaTurn * .13f, out float rotation);
             Matrix4x4 old = GUI.matrix;
             Color tint = GUI.color;
             GUI.matrix = RotateInDesignSpace(old, point, rotation);

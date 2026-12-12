@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -23,7 +24,7 @@ namespace SaucerAnts
             Vector3 center = bounds.center;
             Matrix4x4 projection = Matrix4x4.Ortho(center.x - half, center.x + half, center.y - half,
                 center.y + half, .1f, 8f);
-            Color32[] pixels = RenderToonMesh(mesh, material, ArtSize, ArtSize, projection);
+            Color32[] pixels = ToonMeshRenderer.Render(mesh, material, ArtSize, ArtSize, projection, Application.IsPlaying(gameObject));
             eyes = new Vector2[model.Eyes.Count];
             Vector2 lowerLeft = new(center.x - half, center.y - half);
             for (int i = 0; i < eyes.Length; i++)

@@ -1,0 +1,5 @@
+{
+    "name": "AntPassage.Core",
+    "rootNamespace": "SaucerAnts",
+    "noEngineReferences": true
+}

@@ -8,6 +8,8 @@ namespace SaucerAnts
         private static readonly Rect BoardStatusFrame = new(118, 56, 154, 38);
         private static readonly Vector2 BoardCoinCenter = StatusCoinCenter(BoardStatusFrame);
         private Texture2D coinIcon;
+        private int shownCoinCount;
+        private string shownCoinText;
 
         private static Vector2 StatusCoinCenter(Rect frame) => new(frame.x + 21, frame.center.y);
 
@@ -22,7 +24,7 @@ namespace SaucerAnts
 
             DrawGoldCoin(StatusCoinCenter(frame), 22 + 3 * pulse, alpha);
             Rect valueRect = new(frame.x + 33, frame.y, 41, frame.height);
-            string value = FormatCoinBalance(VisibleCoinBalance);
+            string value = VisibleCoinText();
             Label(valueRect, value, WithAlpha(Navy, alpha),
                 Mathf.Min(15, 72 / value.Length), true, TextAnchor.MiddleCenter);
             DrawCapsuleLives(livesButton, alpha);
@@ -35,9 +37,20 @@ namespace SaucerAnts
             RaisedPanel(counter, Hex(0x27454A), edge, Hex(0xCFBFA1), 11);
             DrawGoldCoin(new Vector2(counter.x + 14, counter.center.y), 21 + 2 * pulse, 1);
             Rect valueRect = new(counter.x + 25, counter.y, 31, counter.height);
-            string value = FormatCoinBalance(VisibleCoinBalance);
+            string value = VisibleCoinText();
             Label(valueRect, value, Color.Lerp(Panel, WarmGold, pulse), Mathf.Min(14, 60 / value.Length), true,
                 TextAnchor.MiddleCenter);
+        }
+
+        private string VisibleCoinText()
+        {
+            int balance = VisibleCoinBalance;
+            if (shownCoinText == null || shownCoinCount != balance)
+            {
+                shownCoinCount = balance;
+                shownCoinText = FormatCoinBalance(balance);
+            }
+            return shownCoinText;
         }
 
         private static string FormatCoinBalance(int balance)
@@ -101,9 +114,7 @@ namespace SaucerAnts
 
         private void PlayCoinLandingTick()
         {
-            if (soundOff || !playSession) return;
-            pickupClip ??= Resources.Load<AudioClip>(AudioPath + "pickup");
-            if (pickupClip != null) FeedbackSource().PlayOneShot(pickupClip, .30f);
+            if (!soundOff && playSession) gameAudio.PlayPickup(.30f);
         }
 
         private float CoinLandingAge()
@@ -120,7 +131,7 @@ namespace SaucerAnts
 
         private void DrawGoldCoin(Vector2 center, float diameter, float alpha, float width = 1)
         {
-            coinIcon ??= MakeTexture(96, 96, GoldCoinPixel, mipmaps: true);
+            if (coinIcon == null) coinIcon = MakeTexture(96, 96, GoldCoinPixel, mipmaps: true);
             Texture(Centered(center, diameter * width, diameter), coinIcon, alpha);
         }
 

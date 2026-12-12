@@ -1,27 +1,22 @@
-using System.Globalization;
+using System.Collections.Generic;
 using UnityEngine;
+using static SaucerAnts.AntPassageEconomy;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
-        private enum GameView { Splash, Menu, Levels, Transition, Play, Pause, Finale }
-
         private const string GameTitle = "Ant Passage";
-        private const string LegacyProgressKey = "KarincaGecidi.CompletedLevels";
-        private const string PreviousProgressKey = "AntPassage.CompletedLevels.v2";
-        private const string PreviousCampaignProgressKey = "AntPassage.CampaignProgress.v3";
-        private const string ProgressKey = "AntPassage.CampaignProgress.v4";
         private const string LastAttemptKey = "AntPassage.LastAttemptSpecimen.v1";
-        private const string LevelRevealsKey = "AntPassage.LevelReveals.v1";
         private const int LevelsPerPage = 5;
         private const int PracticeLevelCount = 3;
         private const float LevelRowSlide = 9, LevelPressDuration = .10f;
         private const float TransitionDuration = 1.90f, BoardEntryFade = .22f;
         private const float WinBeatDuration = .36f, ResultRevealTime = .28f;
         private const float FinaleNestEnd = 1.76f, FinaleControlsAt = 1.90f;
-        private const int CoinsPerLevel = 10, CoinFlightCount = 5;
+        private const int CoinFlightCount = 5;
         private const float CoinFlightInterval = .065f, CoinTravelTime = .48f;
         private const float CoinFlightDuration = CoinTravelTime + (CoinFlightCount - 1) * CoinFlightInterval + .13f;
         private static readonly Color Navy = Hex(0x193C42), Frost = Hex(0xE5EADC);
@@ -35,11 +30,13 @@ namespace SaucerAnts
             ResultContinue = new(46, 461, 298, 53), ResultRetry = new(46, 528, 298, 48),
             FinalePrimary = new(45, 702, 300, 49), FinaleClose = new(302, 593, 44, 44);
         private GameView view;
+        private Dictionary<GameView, AntPassageScreen> screens;
         private float viewTime, resultTime, pageRevealedAt, levelSelectionAt;
         private float coinFlightElapsed = -1;
         private Color menuFadeColor, transitionFadeColor, playFadeColor;
-        private ulong completedLevels, previouslyUnlockedLevels, archivedCompletions;
-        private ulong pendingLevelCompletions, pendingLevelUnlocks, pageLevelCompletions, pageLevelUnlocks;
+        private Texture2D levelLockShackle, levelLockBody;
+        private AntPassageCampaign campaign;
+        private ulong pageLevelCompletions, pageLevelUnlocks;
         private int pendingCoinReward;
         private int focusedLevel, levelPage, selectedLevel = -1;
         private int relaunchLevel = -1;
@@ -48,12 +45,12 @@ namespace SaucerAnts
         private bool CanUseBoard => !PopupVisible && !restartConfirmationOpen && view == GameView.Play &&
                                     puzzle.Result == Outcome.Playing &&
                                     viewTime >= BoardEntryFade;
-        private bool CampaignComplete => completedLevels == LevelProgressMask;
+        private bool CampaignComplete => campaign.IsComplete;
         private bool WonLevel => puzzle.Result == Outcome.Won;
         private bool FinalLevelWon => WonLevel && CampaignComplete && (pendingCoinReward > 0 || puzzle.Level + 1 == LevelCount);
         private bool CoinFlightActive => coinFlightElapsed >= 0;
-        private int EarnedCoins => (CountCompletedLevels() + CountLevelBits(archivedCompletions)) * CoinsPerLevel;
-        private int CoinBalance => Mathf.Max(0, EarnedCoins - spentCoins);
+        private int EarnedCoins => campaign.EarnedCoins;
+        private int CoinBalance => economy.Balance(EarnedCoins);
         private int VisibleCoinBalance => CoinBalance - pendingCoinReward +
             pendingCoinReward * CoinsArrived(coinFlightElapsed) / CoinFlightCount;
         private float ResultIntro => WonLevel ? WinBeatDuration : 0;
@@ -65,18 +62,31 @@ namespace SaucerAnts
 
         private void InitializeInterface()
         {
-            previouslyUnlockedLevels = 0;
-            archivedCompletions = 0;
-            completedLevels = playSession ? ReadCompletedLevels() : 0;
+            screens ??= new Dictionary<GameView, AntPassageScreen>
+            {
+                [GameView.Splash] = new(DrawSplash, advance: AdvanceSplash),
+                [GameView.Menu] = new(DrawMenu, advance: _ => UpdateMenuAnimation(viewTime), tap: TapMenu, keys: MenuKeys),
+                [GameView.Levels] = new(DrawLevels, advance: _ => AdvanceLevelSelection(), tap: TapLevels, keys: LevelKeys),
+                [GameView.Transition] = new(DrawTransition, advance: AdvanceTransition),
+                [GameView.Play] = new(DrawPlay, AdvancePlay, TapPlay, PlayKeys),
+                [GameView.Pause] = new(DrawPause, tap: TapPause, keys: (confirm, back) =>
+                {
+                    if (confirm || back) ResumeFromPause();
+                    return true;
+                }),
+                [GameView.Finale] = new(DrawFinale, advance: _ => UpdateChapterAnimation(Mathf.Min(viewTime, FinaleNestEnd)),
+                    tap: TapFinale, keys: FinaleKeys)
+            };
+            campaign ??= new AntPassageCampaign(save);
+            campaign.Load(playSession);
             LoadEconomy();
-            ReadLevelReveals();
-            guideSeen = completedLevels != 0 || (playSession && PlayerPrefs.GetInt(GuideSeenKey) != 0);
-            soundOff = !playSession || PlayerPrefs.GetInt(SoundOffKey, 1) == 1;
-            musicOff = !playSession || PlayerPrefs.GetInt(MusicOffKey, 1) == 1;
-            hapticsOff = playSession && PlayerPrefs.GetInt(HapticsOffKey) == 1;
-            int specimen = playSession ? PlayerPrefs.GetInt(LastAttemptKey, -1) : -1;
+            guideSeen = campaign.CompletedCount != 0 || (playSession && save.GetInt(GuideSeenKey) != 0);
+            soundOff = !playSession || save.GetInt(SoundOffKey, 1) == 1;
+            musicOff = !playSession || save.GetInt(MusicOffKey, 1) == 1;
+            hapticsOff = playSession && save.GetInt(HapticsOffKey) == 1;
+            int specimen = playSession ? save.GetInt(LastAttemptKey, -1) : -1;
             int level = AntPassageLevels.LevelForSpecimen(specimen);
-            relaunchLevel = level >= 0 && IsUnlocked(level) ? level : -1;
+            relaunchLevel = level >= 0 && campaign.IsUnlocked(level) ? level : -1;
             resumeMatch = false;
             StartLevel(Mathf.Max(0, relaunchLevel));
             ChangeView(playSession ? GameView.Splash : GameView.Play);
@@ -105,104 +115,23 @@ namespace SaucerAnts
             selectedLevel = -1;
             retrySweep = false;
             pauseReturnFade = false;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
             if (next == GameView.Levels)
             {
-                focusedLevel = completedLevels == LevelProgressMask ? puzzle.Level : NextUnfinishedLevel();
+                focusedLevel = campaign.IsComplete ? puzzle.Level : campaign.NextUnfinishedLevel();
                 levelPage = focusedLevel / LevelsPerPage;
                 RevealLevelPage();
             }
             else if (next == GameView.Menu && playSession) UpdateMenuAnimation(0);
         }
 
-        private static ulong LevelProgressMask => (1UL << LevelCount) - 1;
-
-        private ulong ReadCompletedLevels()
-        {
-            if (TryReadCampaignProgress(ProgressKey, out ulong completed, out ulong unlocked))
-            {
-                // These two active levels followed archived boards in the previous order.
-                if ((completed & (1UL << 41)) != 0) unlocked |= 1UL << 12;
-                if ((completed & (1UL << 42)) != 0) unlocked |= 1UL << 18;
-                return ApplySavedProgress(completed, unlocked);
-            }
-            if (TryReadCampaignProgress(PreviousCampaignProgressKey, out completed, out unlocked))
-            {
-                unlocked |= AntPassageLevels.PreviouslyOpenSpecimens(completed);
-                return ApplySavedProgress(completed, unlocked);
-            }
-
-            if (!ulong.TryParse(PlayerPrefs.GetString(PreviousProgressKey), NumberStyles.HexNumber,
-                    CultureInfo.InvariantCulture, out ulong oldOrder))
-                oldOrder = (ulong)(PlayerPrefs.GetInt(LegacyProgressKey) & 7);
-
-            // Earlier saves used the specimen IDs in order. Keep their already-accessible boards.
-            return ApplySavedProgress(oldOrder, (oldOrder << 1) & ~oldOrder);
-        }
-
-        private ulong ApplySavedProgress(ulong completed, ulong unlocked)
-        {
-            archivedCompletions = completed & AntPassageLevels.ArchivedSpecimenMask;
-            previouslyUnlockedLevels = AntPassageLevels.ToCampaignMask(unlocked);
-            return AntPassageLevels.ToCampaignMask(completed);
-        }
-
-        private static bool TryReadCampaignProgress(string key, out ulong completed, out ulong unlocked)
-        {
-            completed = unlocked = 0;
-            string[] fields = PlayerPrefs.GetString(key).Split('|');
-            return fields.Length == 2 && ulong.TryParse(fields[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out completed) &&
-                ulong.TryParse(fields[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out unlocked);
-        }
-
-        private void ReadLevelReveals()
-        {
-            pendingLevelCompletions = pendingLevelUnlocks = 0;
-            if (!playSession) return;
-            string[] fields = PlayerPrefs.GetString(LevelRevealsKey).Split('|');
-            if (fields.Length != 2) return;
-            if (ulong.TryParse(fields[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong completions))
-                pendingLevelCompletions = AntPassageLevels.ToCampaignMask(completions) & completedLevels;
-            if (ulong.TryParse(fields[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong unlocks))
-                pendingLevelUnlocks = AntPassageLevels.ToCampaignMask(unlocks) & ((completedLevels << 1) | previouslyUnlockedLevels) & ~completedLevels;
-        }
-
-        private void SaveLevelReveals()
-        {
-            if (!playSession) return;
-            PlayerPrefs.SetString(LevelRevealsKey, string.Format(CultureInfo.InvariantCulture, "{0:X}|{1:X}",
-                AntPassageLevels.ToSpecimenMask(pendingLevelCompletions), AntPassageLevels.ToSpecimenMask(pendingLevelUnlocks)));
-            PlayerPrefs.Save();
-        }
-
-        private bool IsCompleted(int level) => (completedLevels & (1UL << level)) != 0;
-
-        private bool IsUnlocked(int level) => level == 0 || IsCompleted(level) || IsCompleted(level - 1) ||
-            (previouslyUnlockedLevels & (1UL << level)) != 0;
-
-        private int CountCompletedLevels() => CountLevelBits(completedLevels);
-
-        private static int CountLevelBits(ulong levels)
-        {
-            int count = 0;
-            for (ulong remaining = levels; remaining != 0; remaining &= remaining - 1) count++;
-            return count;
-        }
-
         private static int CoinsArrived(float elapsed) => elapsed < CoinTravelTime ? 0 :
             Mathf.Min(CoinFlightCount, 1 + Mathf.FloorToInt((elapsed - CoinTravelTime) / CoinFlightInterval));
 
-        private int NextUnfinishedLevel()
-        {
-            for (int level = 0; level < LevelCount; level++)
-                if (!IsCompleted(level)) return level;
-            return 0;
-        }
-
         private void OpenLevel(int level)
         {
-            if (!IsUnlocked(level)) return;
+            if (!campaign.IsUnlocked(level)) return;
             if (resumeMatch && level == puzzle.Level)
             {
                 PlayFromMenu();
@@ -219,10 +148,10 @@ namespace SaucerAnts
                 return;
             }
             StartLevel(level);
-            if (playSession && PlayerPrefs.GetInt(LastAttemptKey, -1) != puzzle.Definition.Specimen)
+            if (playSession && save.GetInt(LastAttemptKey, -1) != puzzle.Definition.Specimen)
             {
-                PlayerPrefs.SetInt(LastAttemptKey, puzzle.Definition.Specimen);
-                PlayerPrefs.Save();
+                save.SetInt(LastAttemptKey, puzzle.Definition.Specimen);
+                save.Save();
             }
             relaunchLevel = -1;
             resumeMatch = false;
@@ -235,7 +164,7 @@ namespace SaucerAnts
             {
                 if (relaunchLevel >= 0) OpenLevel(relaunchLevel);
                 else if (CampaignComplete) ChangeView(GameView.Levels);
-                else OpenLevel(NextUnfinishedLevel());
+                else OpenLevel(campaign.NextUnfinishedLevel());
                 return;
             }
 
@@ -277,35 +206,24 @@ namespace SaucerAnts
             AdvancePopup(delta);
             if (freezeBoard) return;
             viewTime += delta;
-            if (view == GameView.Menu)
-            {
-                UpdateMenuAnimation(viewTime);
-                return;
-            }
-            if (view == GameView.Splash)
-            {
-                if (viewTime >= 1.32f && viewTime - delta < 1.32f) PlayBoardTone(BoardTone.Arrival);
-                if (viewTime >= SplashDuration) ChangeView(GameView.Menu);
-                else UpdateSplashAnimation();
-                return;
-            }
-            if (view == GameView.Levels)
-            {
-                AdvanceLevelSelection();
-                return;
-            }
-            if (view == GameView.Transition)
-            {
-                if (viewTime >= TransitionDuration) ChangeView(GameView.Play);
-                else UpdateChapterAnimation(viewTime);
-                return;
-            }
-            if (view == GameView.Finale)
-            {
-                UpdateChapterAnimation(Mathf.Min(viewTime, FinaleNestEnd));
-                return;
-            }
-            if (view != GameView.Play) return;
+            screens[view].Advance(delta);
+        }
+
+        private void AdvanceSplash(float delta)
+        {
+            if (viewTime >= 1.32f && viewTime - delta < 1.32f) PlayBoardTone(BoardTone.Arrival);
+            if (viewTime >= SplashDuration) ChangeView(GameView.Menu);
+            else UpdateSplashAnimation();
+        }
+
+        private void AdvanceTransition(float delta)
+        {
+            if (viewTime >= TransitionDuration) ChangeView(GameView.Play);
+            else UpdateChapterAnimation(viewTime);
+        }
+
+        private void AdvancePlay(float delta)
+        {
             if (puzzle.Result == Outcome.Playing)
             {
                 UpdateAnimations(delta);
@@ -316,24 +234,13 @@ namespace SaucerAnts
             if (resultTime == 0)
             {
                 PlayBoardTone(WonLevel ? BoardTone.Clear : BoardTone.Stuck);
-                touchPresses.Clear();
+                pointerInput?.ClearTouches();
                 EndPress();
                 bool clearedAttempt = WonLevel && ClearLastAttempt();
-                if (puzzle.Result == Outcome.Won && !IsCompleted(puzzle.Level))
-                {
-                    ulong level = 1UL << puzzle.Level;
-                    if (puzzle.Level + 1 < LevelCount && !IsUnlocked(puzzle.Level + 1)) pendingLevelUnlocks |= level << 1;
-                    pendingLevelUnlocks &= ~level;
-                    pendingLevelCompletions |= level;
-                    completedLevels |= level;
-                    pendingCoinReward = CoinsPerLevel;
-                    PlayerPrefs.SetString(ProgressKey, string.Format(CultureInfo.InvariantCulture, "{0:X}|{1:X}",
-                        AntPassageLevels.ToSpecimenMask(completedLevels) | archivedCompletions,
-                        AntPassageLevels.ToSpecimenMask(previouslyUnlockedLevels)));
-                    SaveLevelReveals();
-                }
+                if (WonLevel && campaign.TryComplete(puzzle.Level))
+                    pendingCoinReward = AntPassageCampaign.CoinsPerLevel;
                 else if (!WonLevel && CostsLife) MarkFailedAttempt();
-                else if (clearedAttempt) PlayerPrefs.Save();
+                else if (clearedAttempt) save.Save();
             }
             resultTime += delta;
             if (CoinFlightActive)
@@ -372,46 +279,53 @@ namespace SaucerAnts
                 else if (view == GameView.Play && Hit(SettingsMenu, first, last)) ReturnToMenu();
                 return true;
             }
-            switch (view)
-            {
-                case GameView.Splash:
-                    return true;
-                case GameView.Menu:
-                    if (MenuHeaderHit(MenuLivesButton, first, last)) OpenLives();
-                    else if (HomeButtonHit(PlayButton, first, last)) PlayFromMenu();
-                    else if (HomeButtonHit(LevelsButton, first, last)) ChangeView(GameView.Levels);
-                    else if (MenuHeaderHit(SettingsButton, first, last)) OpenSettings();
-                    return true;
-                case GameView.Levels:
-                    if (selectedLevel >= 0) return true;
-                    if (Hit(LevelsLivesButton, first, last)) OpenLives();
-                    else if (Hit(BackButton, first, last)) ChangeView(GameView.Menu);
-                    else if (Hit(PreviousPageButton, first, last)) ChangeLevelPage(-1);
-                    else if (Hit(NextPageButton, first, last)) ChangeLevelPage(1);
-                    else
-                        for (int level = PageStart; level < PageEnd; level++)
-                            if (IsUnlocked(level) && Hit(LevelRowHitArea(level), first, last))
-                            {
-                                SelectLevel(level);
-                                break;
-                            }
-                    return true;
-                case GameView.Transition:
-                    return true;
-                case GameView.Pause:
-                    if (Hit(PauseClose, first, last)) ResumeFromPause();
-                    else if (Hit(PauseRestart, first, last)) OpenRestartConfirmation();
-                    else if (Hit(PauseMenu, first, last)) ReturnToMenu();
-                    return true;
-                case GameView.Finale:
-                    if (viewTime >= FinaleControlsAt)
-                    {
-                        if (Hit(FinalePrimary, first, last)) ChangeView(GameView.Levels);
-                        else if (Hit(FinaleClose, first, last)) ChangeView(GameView.Menu);
-                    }
-                    return true;
-            }
+            return screens[view].Tap(first, last);
+        }
 
+        private bool TapMenu(Vector2 first, Vector2 last)
+        {
+            if (MenuHeaderHit(MenuLivesButton, first, last)) OpenLives();
+            else if (HomeButtonHit(PlayButton, first, last)) PlayFromMenu();
+            else if (HomeButtonHit(LevelsButton, first, last)) ChangeView(GameView.Levels);
+            else if (MenuHeaderHit(SettingsButton, first, last)) OpenSettings();
+            return true;
+        }
+
+        private bool TapLevels(Vector2 first, Vector2 last)
+        {
+            if (selectedLevel >= 0) return true;
+            if (Hit(LevelsLivesButton, first, last)) OpenLives();
+            else if (Hit(BackButton, first, last)) ChangeView(GameView.Menu);
+            else if (Hit(PreviousPageButton, first, last)) ChangeLevelPage(-1);
+            else if (Hit(NextPageButton, first, last)) ChangeLevelPage(1);
+            else
+                for (int level = PageStart; level < PageEnd; level++)
+                    if (campaign.IsUnlocked(level) && Hit(LevelRowHitArea(level), first, last))
+                    {
+                        SelectLevel(level);
+                        break;
+                    }
+            return true;
+        }
+
+        private bool TapPause(Vector2 first, Vector2 last)
+        {
+            if (Hit(PauseClose, first, last)) ResumeFromPause();
+            else if (Hit(PauseRestart, first, last)) OpenRestartConfirmation();
+            else if (Hit(PauseMenu, first, last)) ReturnToMenu();
+            return true;
+        }
+
+        private bool TapFinale(Vector2 first, Vector2 last)
+        {
+            if (viewTime < FinaleControlsAt) return true;
+            if (Hit(FinalePrimary, first, last)) ChangeView(GameView.Levels);
+            else if (Hit(FinaleClose, first, last)) ChangeView(GameView.Menu);
+            return true;
+        }
+
+        private bool TapPlay(Vector2 first, Vector2 last)
+        {
             if (CanUseBoard)
             {
                 if (!Hit(LivesButton, first, last)) return false;
@@ -448,38 +362,39 @@ namespace SaucerAnts
                 if (back) CloseSettings();
                 return true;
             }
-            switch (view)
-            {
-                case GameView.Splash:
-                    return true;
-                case GameView.Menu:
-                    if (confirm && HomeButtonReady(PlayButton)) PlayFromMenu();
-                    else if (Input.GetKeyDown(KeyCode.Tab) && HomeButtonReady(LevelsButton)) ChangeView(GameView.Levels);
-                    else if (Input.GetKeyDown(KeyCode.M) && viewTime >= .46f) OpenSettings();
-                    return true;
-                case GameView.Levels:
-                    if (selectedLevel >= 0) return true;
-                    if (back) ChangeView(GameView.Menu);
-                    else if (confirm) SelectLevel(focusedLevel);
-                    else if (Input.GetKeyDown(KeyCode.LeftArrow)) ChangeLevelPage(-1);
-                    else if (Input.GetKeyDown(KeyCode.RightArrow)) ChangeLevelPage(1);
-                    else if (Input.GetKeyDown(KeyCode.UpArrow)) MoveLevelFocus(-1);
-                    else if (Input.GetKeyDown(KeyCode.DownArrow)) MoveLevelFocus(1);
-                    return true;
-                case GameView.Transition:
-                    return true;
-                case GameView.Pause:
-                    if (confirm || back) ResumeFromPause();
-                    return true;
-                case GameView.Finale:
-                    if (viewTime >= FinaleControlsAt)
-                    {
-                        if (confirm) ChangeView(GameView.Levels);
-                        else if (back) ChangeView(GameView.Menu);
-                    }
-                    return true;
-            }
+            return screens[view].Keys(confirm, back);
+        }
 
+        private bool MenuKeys(bool confirm, bool back)
+        {
+            if (confirm && HomeButtonReady(PlayButton)) PlayFromMenu();
+            else if (Input.GetKeyDown(KeyCode.Tab) && HomeButtonReady(LevelsButton)) ChangeView(GameView.Levels);
+            else if (Input.GetKeyDown(KeyCode.M) && viewTime >= .46f) OpenSettings();
+            return true;
+        }
+
+        private bool LevelKeys(bool confirm, bool back)
+        {
+            if (selectedLevel >= 0) return true;
+            if (back) ChangeView(GameView.Menu);
+            else if (confirm) SelectLevel(focusedLevel);
+            else if (Input.GetKeyDown(KeyCode.LeftArrow)) ChangeLevelPage(-1);
+            else if (Input.GetKeyDown(KeyCode.RightArrow)) ChangeLevelPage(1);
+            else if (Input.GetKeyDown(KeyCode.UpArrow)) MoveLevelFocus(-1);
+            else if (Input.GetKeyDown(KeyCode.DownArrow)) MoveLevelFocus(1);
+            return true;
+        }
+
+        private bool FinaleKeys(bool confirm, bool back)
+        {
+            if (viewTime < FinaleControlsAt) return true;
+            if (confirm) ChangeView(GameView.Levels);
+            else if (back) ChangeView(GameView.Menu);
+            return true;
+        }
+
+        private bool PlayKeys(bool confirm, bool back)
+        {
             if (puzzle.Result != Outcome.Playing)
             {
                 if (ResultButtonsReady)
@@ -512,7 +427,7 @@ namespace SaucerAnts
 
         private void EndFailedAttempt(bool retry)
         {
-            if (!retry && ClearLastAttempt()) PlayerPrefs.Save();
+            if (!retry && ClearLastAttempt()) save.Save();
             if (CostsLife && !SpendAttemptLife()) return;
             if (retry) RestartLevel();
             else ChangeView(GameView.Levels);
@@ -520,8 +435,8 @@ namespace SaucerAnts
 
         private bool ClearLastAttempt()
         {
-            if (!playSession || !PlayerPrefs.HasKey(LastAttemptKey)) return false;
-            PlayerPrefs.DeleteKey(LastAttemptKey);
+            if (!playSession || !save.HasKey(LastAttemptKey)) return false;
+            save.DeleteKey(LastAttemptKey);
             return true;
         }
 
@@ -538,7 +453,7 @@ namespace SaucerAnts
         {
             if (!HasContinueOffer || !TryBuyExtraBay()) return;
             resultTime = 0;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
             PlayBoardTone(BoardTone.Send);
         }
@@ -546,46 +461,40 @@ namespace SaucerAnts
         private void BeginCoinFlight()
         {
             coinFlightElapsed = 0;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
         }
 
         private void ContinueAfterWin()
         {
             if (FinalLevelWon) ChangeView(GameView.Finale);
-            else if (!CampaignComplete && (puzzle.Level + 1 == LevelCount || IsCompleted(puzzle.Level + 1)))
-                OpenLevel(NextUnfinishedLevel());
+            else if (!CampaignComplete && (puzzle.Level + 1 == LevelCount || campaign.IsCompleted(puzzle.Level + 1)))
+                OpenLevel(campaign.NextUnfinishedLevel());
             else if (puzzle.Level + 1 < LevelCount) OpenLevel(puzzle.Level + 1);
             else ChangeView(GameView.Levels);
         }
 
         private void DrawInterface()
         {
-            switch (view)
-            {
-                case GameView.Splash: DrawSplash(); break;
-                case GameView.Menu: DrawMenu(); break;
-                case GameView.Levels: DrawLevels(); break;
-                case GameView.Transition: DrawTransition(); break;
-                case GameView.Pause: DrawPause(); break;
-                case GameView.Finale: DrawFinale(); break;
-                default:
-                    DrawHeader();
-                    DrawGame();
-                    if (puzzle.Result != Outcome.Playing) DrawResult();
-                    else if (viewTime < BoardEntryFade)
-                    {
-                        if (retrySweep) DrawRetrySweep();
-                        else DrawVeil(playFadeColor, 1 - Ease(viewTime / BoardEntryFade));
-                    }
-                    else if (pauseReturnFade && viewTime < BoardEntryFade + .16f)
-                        DrawVeil(MenuNight, .32f * (1 - Ease((viewTime - BoardEntryFade) / .16f)));
-                    break;
-            }
+            screens[view].Draw();
             if (settingsOpen || closingPopup == Popup.Settings) DrawSettings();
             if (restartConfirmationOpen) DrawRestartConfirmation();
             if (livesOpen || closingPopup == Popup.Lives) DrawLives();
             if (CoinFlightActive) DrawCoinFlight();
+        }
+
+        private void DrawPlay()
+        {
+            DrawHeader();
+            DrawGame();
+            if (puzzle.Result != Outcome.Playing) DrawResult();
+            else if (viewTime < BoardEntryFade)
+            {
+                if (retrySweep) DrawRetrySweep();
+                else DrawVeil(playFadeColor, 1 - Ease(viewTime / BoardEntryFade));
+            }
+            else if (pauseReturnFade && viewTime < BoardEntryFade + .16f)
+                DrawVeil(MenuNight, .32f * (1 - Ease((viewTime - BoardEntryFade) / .16f)));
         }
 
         private void DrawLevels()
@@ -594,11 +503,11 @@ namespace SaucerAnts
             DrawCoinCounter(new Rect(201, 31, 59, 34));
             DrawLivesCounter(LevelsLivesButton);
             Label(new Rect(24, 96, 342, 53), "Levels", Navy, 40, true);
-            int complete = CountCompletedLevels();
+            int complete = campaign.CompletedCount;
             Label(new Rect(26, 153, 338, 26), $"{complete} of {LevelCount} levels complete", Muted, 15);
             DrawProgress(new Rect(26, 183, 338, 5), complete / (float)LevelCount);
 
-            int nextLevel = CampaignComplete ? -1 : NextUnfinishedLevel();
+            int nextLevel = CampaignComplete ? -1 : campaign.NextUnfinishedLevel();
             for (int level = PageStart; level < PageEnd; level++) DrawLevelCard(level, level == nextLevel);
             DrawPageButton(PreviousPageButton, "Previous", -1, levelPage > 0);
             DrawPageButton(NextPageButton, "Next", 1, levelPage + 1 < PageCount);
@@ -609,7 +518,7 @@ namespace SaucerAnts
         private void DrawLevelCard(int level, bool next)
         {
             float age = LevelCardAge(level);
-            bool unlocked = IsUnlocked(level), completed = IsCompleted(level);
+            bool unlocked = campaign.IsUnlocked(level), completed = campaign.IsCompleted(level);
             ulong bit = 1UL << level;
             bool justUnlocked = (pageLevelUnlocks & bit) != 0;
             bool justCompleted = (pageLevelCompletions & bit) != 0;
@@ -636,16 +545,15 @@ namespace SaucerAnts
 
             Rect thumb = new(row.x + 11, row.y + 8, 72, 74);
             PanelRect(thumb, Color.Lerp(Hex(0xE5E4D8), next ? Hex(0xF4DCAA) : Frost, color), 12);
-            if (color < 1) DrawMutedAnimalPreview(level, thumb.center, 65, .65f * (1 - color));
+            if (color < 1) DrawLevelLock(thumb.center, Ease(color / .55f), 1 - color);
             if (unlocked)
             {
                 if (reveal < 1) DrawAnimalPreviewReveal(level, thumb.center, 65, reveal, Mathf.Lerp(.45f, 1, color));
                 else DrawAnimalPreview(level, thumb.center, 65, color);
             }
 
-            Label(new Rect(row.x + 100, row.y + 10, 180, 18), $"Level {level + 1}", Muted, 12, true);
-            Label(new Rect(row.x + 100, row.y + 28, 181, 27), AntPassageLevels.FigureName(level), Navy, 22, true);
-            Label(new Rect(row.x + 100, row.y + 60, 179, 20),
+            Label(new Rect(row.x + 100, row.y + 19, 181, 28), $"Level {level + 1}", Navy, 22, true);
+            Label(new Rect(row.x + 100, row.y + 51, 179, 20),
                 completed ? "Completed" : unlocked ? "Available" : "Locked",
                 completed ? Hex(0x34623D) : Muted, 13);
 
@@ -662,20 +570,21 @@ namespace SaucerAnts
             }
 
             float arrow = Ease((color - .34f) / .50f);
-            if (arrow < 1) DrawLevelLock(icon, Ease(color / .55f), 1 - arrow);
             if (arrow <= 0) return;
             if (next) PanelRect(Centered(icon, 30, 30), WithAlpha(Navy, arrow), 15);
             DrawArrow(icon, WithAlpha(next ? Panel : Navy, arrow));
         }
 
-        private static void DrawLevelLock(Vector2 center, float open, float alpha)
+        private void DrawLevelLock(Vector2 center, float open, float alpha)
         {
-            Color ink = WithAlpha(Muted, alpha);
+            if (levelLockShackle == null) levelLockShackle = LoadInterfaceTexture("level-lock-shackle");
+            if (levelLockBody == null) levelLockBody = LoadInterfaceTexture("level-lock-body");
+            Rect icon = Centered(center, 46, 64);
             Matrix4x4 original = GUI.matrix;
-            GUI.matrix = RotateInDesignSpace(original, center + new Vector2(-5, 1), -32 * open);
-            Stroke(Centered(center + new Vector2(0, -4), 10, 11), ink, 4);
+            GUI.matrix = RotateInDesignSpace(original, center + new Vector2(-12, 0), -32 * open);
+            Texture(icon, levelLockShackle, alpha);
             GUI.matrix = original;
-            PanelRect(Centered(center + new Vector2(0, 2), 15, 11), ink, 3);
+            Texture(icon, levelLockBody, alpha);
         }
 
         private static int PageCount => (LevelCount + LevelsPerPage - 1) / LevelsPerPage;
@@ -705,13 +614,13 @@ namespace SaucerAnts
         {
             pageRevealedAt = viewTime;
             ulong mask = ((1UL << (PageEnd - PageStart)) - 1) << PageStart;
-            pageLevelCompletions = pendingLevelCompletions & mask;
-            pageLevelUnlocks = pendingLevelUnlocks & mask;
+            pageLevelCompletions = campaign.PendingCompletions & mask;
+            pageLevelUnlocks = campaign.PendingUnlocks & mask;
         }
 
         private void SelectLevel(int level)
         {
-            if (!IsUnlocked(level)) return;
+            if (!campaign.IsUnlocked(level)) return;
             selectedLevel = focusedLevel = level;
             levelSelectionAt = viewTime;
         }
@@ -720,11 +629,9 @@ namespace SaucerAnts
         {
             // Give the staggered rows time to start their reveals before recording them as seen.
             if (viewTime - pageRevealedAt >= .27f &&
-                ((pendingLevelCompletions & pageLevelCompletions) | (pendingLevelUnlocks & pageLevelUnlocks)) != 0)
+                ((campaign.PendingCompletions & pageLevelCompletions) | (campaign.PendingUnlocks & pageLevelUnlocks)) != 0)
             {
-                pendingLevelCompletions &= ~pageLevelCompletions;
-                pendingLevelUnlocks &= ~pageLevelUnlocks;
-                SaveLevelReveals();
+                if (playSession) campaign.ConsumeReveals(pageLevelCompletions, pageLevelUnlocks);
             }
             if (selectedLevel >= 0 && viewTime - levelSelectionAt >= LevelPressDuration)
             {
@@ -746,7 +653,7 @@ namespace SaucerAnts
         private void MoveLevelFocus(int step)
         {
             int level = Mathf.Clamp(focusedLevel + step, 0, LevelCount - 1);
-            if (!IsUnlocked(level)) return;
+            if (!campaign.IsUnlocked(level)) return;
             focusedLevel = level;
             int nextPage = focusedLevel / LevelsPerPage;
             if (levelPage == nextPage) return;

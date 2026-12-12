@@ -1,5 +1,6 @@
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -7,8 +8,6 @@ namespace SaucerAnts
     {
         private const float CollectionHoleLipOffset = 8.5f;
         private const float FormationTrayRadius = 12;
-        private static readonly Vector2 CollectionHoleCenter = new(195, 305 + BoardTopShift);
-        private static readonly Rect CollectionHoleFrame = Centered(CollectionHoleCenter, 35, 35);
         private static readonly Rect ArenaPanel = new(12, ArenaTop, 366, ArenaBottom - ArenaTop);
         private Texture2D collectionHole, collectionHoleLip, formationWell;
 
@@ -21,11 +20,11 @@ namespace SaucerAnts
 
         private void DrawFormationWell(Rect tray, bool highlighted, bool extra, char occupant)
         {
-            formationWell ??= MakeTexture(96, 88, FormationWellAt, mipmaps: true);
+            if (formationWell == null) formationWell = MakeTexture(96, 88, FormationWellAt, mipmaps: true);
             GUI.DrawTexture(tray, formationWell, ScaleMode.StretchToFill, true, 0, Color.white, 0, FormationTrayRadius);
             if (highlighted) PanelRect(tray, WithAlpha(Hex(0xFFF6D9), .46f), FormationTrayRadius);
             bool occupied = occupant != Empty;
-            Color edge = occupied ? Ink(occupant) : extra ? Hex(0xC49B56) : highlighted ? Hex(0xB39D70) : Hex(0xCDBFA1);
+            Color edge = occupied ? DisplayInk(occupant) : extra ? Hex(0xC49B56) : highlighted ? Hex(0xB39D70) : Hex(0xCDBFA1);
             GUI.DrawTexture(tray, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0,
                 edge, occupied ? 1.6f : 1, FormationTrayRadius);
         }
@@ -41,14 +40,16 @@ namespace SaucerAnts
 
         private void DrawCollectionHole()
         {
-            collectionHole ??= MakeTexture(ExitArtSize, ExitArtSize, (x, y) => CollectionHoleFallbackAt(x, y, false));
+            if (collectionHole == null)
+                collectionHole = MakeTexture(ExitArtSize, ExitArtSize, (x, y) => CollectionHoleFallbackAt(x, y, false));
             Texture(Centered(CollectionHoleCenter + new Vector2(0, 7), 29, 8), deliveryShadow, .65f);
             Texture(CollectionHoleFrame, collectionHole);
         }
 
         private void DrawCollectionHoleLip()
         {
-            collectionHoleLip ??= MakeTexture(ExitArtSize, ExitArtSize, (x, y) => CollectionHoleFallbackAt(x, y, true));
+            if (collectionHoleLip == null)
+                collectionHoleLip = MakeTexture(ExitArtSize, ExitArtSize, (x, y) => CollectionHoleFallbackAt(x, y, true));
             Texture(CollectionHoleFrame, collectionHoleLip);
         }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -71,6 +72,109 @@ namespace SaucerAnts
                     Array.Fill(owners, load, y * ArtSize + frame.xMin, frame.width);
             }
             return cells.ToArray();
+        }
+
+        private static PixelCell[] BuildFlagPixelLayout(AntPassageLevels.Definition definition, out int[] owners)
+        {
+            if (definition.Theme == AntPassageLevels.FigureTheme.UnitedStates)
+                return BuildUsFlagPixelLayout(definition, out owners);
+
+            const int pitch = 4;
+            bool horizontal = definition.Theme == AntPassageLevels.FigureTheme.Germany;
+            int columns = horizontal ? 25 : 30;
+            const int rows = 15;
+            int left = (ArtSize - columns * pitch) / 2, bottom = (ArtSize - rows * pitch) / 2;
+            int bandWidth = horizontal ? rows / 3 : columns / 3;
+            int run = horizontal ? columns : rows;
+            int tilesPerBand = bandWidth * run;
+            var cells = new PixelCell[columns * rows];
+            owners = new int[PixelCount];
+            Array.Fill(owners, -1);
+            int written = 0;
+            for (int color = 0; color < 3; color++)
+            {
+                int count = definition.ColorCapacity[color];
+                int start = definition.ColorOffsets[color];
+                if (count < 1 || count > tilesPerBand)
+                    throw new InvalidOperationException("The flag band cannot fit the ants assigned to it.");
+                for (int tile = 0; tile < tilesPerBand; tile++)
+                {
+                    int lane = tile / run;
+                    int along = tile % run;
+                    if (lane % 2 != 0) along = run - 1 - along;
+                    int band = color * bandWidth + lane;
+                    int x = horizontal ? along : band;
+                    int y = horizontal ? rows - 1 - band : along;
+                    int load = start + tile * count / tilesPerBand;
+                    AddFlagCell(cells, ref written, owners, left + x * pitch, bottom + y * pitch, pitch, load);
+                }
+            }
+            return cells;
+        }
+
+        private const int UsFlagPitch = 2, UsFlagColumns = 49, UsFlagRows = 26;
+        private const int UsCantonColumns = 20, UsCantonRows = 14;
+        private const int UsFlagLeft = (ArtSize - UsFlagColumns * UsFlagPitch) / 2;
+        private const int UsFlagBottom = (ArtSize - UsFlagRows * UsFlagPitch) / 2;
+
+        private static PixelCell[] BuildUsFlagPixelLayout(AntPassageLevels.Definition definition, out int[] owners)
+        {
+            var cells = new PixelCell[UsFlagColumns * UsFlagRows];
+            owners = new int[PixelCount];
+            Array.Fill(owners, -1);
+            int written = 0;
+            for (int stripe = 0; stripe < 13; stripe++)
+            {
+                int color = stripe % 2;
+                int stripeCount = 7 - color;
+                int loads = definition.ColorCapacity[color];
+                if (loads < stripeCount) throw new InvalidOperationException("Each flag stripe must have a load.");
+                int start = definition.ColorOffsets[color] + stripe / 2 * loads / stripeCount;
+                int end = definition.ColorOffsets[color] + (stripe / 2 + 1) * loads / stripeCount;
+                int left = stripe < UsCantonRows / 2 ? UsCantonColumns : 0;
+                int width = UsFlagColumns - left;
+                for (int tile = 0; tile < width * 2; tile++)
+                {
+                    int row = tile / width, along = tile % width;
+                    int x = left + (row == 0 ? along : width - 1 - along);
+                    int y = UsFlagRows - 1 - (stripe * 2 + row);
+                    int load = start + tile * (end - start) / (width * 2);
+                    AddFlagCell(cells, ref written, owners, UsFlagLeft + x * UsFlagPitch,
+                        UsFlagBottom + y * UsFlagPitch, UsFlagPitch, load);
+                }
+            }
+
+            // Stars are details on the blue tiles, so every load remains contiguous.
+            int cantonTiles = UsCantonColumns * UsCantonRows;
+            for (int tile = 0; tile < cantonTiles; tile++)
+            {
+                int row = tile / UsCantonColumns, along = tile % UsCantonColumns;
+                int x = row % 2 == 0 ? along : UsCantonColumns - 1 - along;
+                int y = UsFlagRows - 1 - row;
+                int load = definition.ColorOffsets[2] + tile * definition.ColorCapacity[2] / cantonTiles;
+                AddFlagCell(cells, ref written, owners, UsFlagLeft + x * UsFlagPitch,
+                    UsFlagBottom + y * UsFlagPitch, UsFlagPitch, load);
+            }
+            return cells;
+        }
+
+        private static void AddFlagCell(PixelCell[] cells, ref int written, int[] owners,
+            int x, int y, int pitch, int load)
+        {
+            cells[written++] = new PixelCell(new RectInt(x, y, pitch, pitch), load);
+            for (int py = y; py < y + pitch; py++) Array.Fill(owners, load, py * ArtSize + x, pitch);
+        }
+
+        private static bool IsUsFlagStar(int px, int py)
+        {
+            float x = (px + .5f) / PictureScale - UsFlagLeft;
+            float y = UsFlagRows * UsFlagPitch - ((py + .5f) / PictureScale - UsFlagBottom);
+            const float width = UsCantonColumns * UsFlagPitch, height = UsCantonRows * UsFlagPitch;
+            if (x < 0 || x >= width || y < 0 || y >= height) return false;
+            float row = y * 9 / height;
+            float column = x * 6 / width + ((int)row % 2 == 0 ? 0 : .5f);
+            if (column >= 6 || ((int)row % 2 != 0 && column < 1)) return false;
+            return Mathf.Abs(Mathf.Repeat(row, 1) - .5f) + Mathf.Abs(Mathf.Repeat(column, 1) - .5f) < .33f;
         }
 
         private static PixelGrid FitDensePixelGrid(bool[] inside, int silhouetteSize, int minimumTiles)

@@ -30,8 +30,8 @@ namespace SaucerAnts
                     column / PosesPerHeading * 45);
             }
 
-            return RenderToonMesh(geometry.BuildMesh("Ant pose geometry"), material, width, height,
-                Matrix4x4.Ortho(0, columns, 0, rows, .1f, 8f), MatchColors);
+            return ToonMeshRenderer.Render(geometry.BuildMesh("Ant pose geometry"), material, width, height,
+                Matrix4x4.Ortho(0, columns, 0, rows, .1f, 8f), Application.IsPlaying(gameObject), MatchColors);
         }
 
         private Rect AntPoseUv(char ink, float gait, float heading, out float rotation)
@@ -40,7 +40,7 @@ namespace SaucerAnts
             rotation = Mathf.DeltaAngle(direction * 45, heading);
             int frame = gait < 0 ? 0 : 1 + (int)(Mathf.Repeat(gait, 1) * GaitFrameCount);
             int left = (Mathf.Abs(direction) * PosesPerHeading + frame) * antPoseSize;
-            int bottom = (AntColors.Length - 1 - AntColors.IndexOf(ink)) * antPoseSize;
+            int bottom = (DisplayAntColors.Length - 1 - DisplayAntColors.IndexOf(ink)) * antPoseSize;
             float width = (antPoseSize - 1f) / antPoseAtlas.width;
             float u = (left + .5f) / antPoseAtlas.width;
             return new Rect(direction < 0 ? u + width : u, (bottom + .5f) / antPoseAtlas.height,
@@ -49,8 +49,8 @@ namespace SaucerAnts
 
         private sealed class AntGeometry : ToonGeometry
         {
-            private static readonly Color EyeWhite = new(.98f, .95f, .84f, .16f);
-            private static readonly Color Pupil = new(.048f, .056f, .073f, .24f);
+            private static readonly Color EyeWhite = new(.96f, .98f, 1f, .10f);
+            private static readonly Color Pupil = new(.025f, .035f, .051f, .15f);
             private static readonly Color EyeGlint = new(1, .99f, .93f, 0);
             private Quaternion pose;
             private Vector3 origin;
@@ -73,12 +73,12 @@ namespace SaucerAnts
 
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    Quaternion eyeTilt = Quaternion.Euler(0, side * 24, -side * 12);
-                    Vector3 eye = head + new Vector3(side * .123f, .064f, .085f);
-                    AddPart(eye, new Vector3(.055f, .059f, .038f), eyeTilt, EyeWhite, 12, 8);
-                    Vector3 pupil = eye + new Vector3(side * .017f, .016f, .030f);
-                    AddPart(pupil, new Vector3(.031f, .039f, .017f), eyeTilt, Pupil, 10, 7);
-                    AddPart(pupil + new Vector3(-.009f, .011f, .015f), Vector3.one * .011f,
+                    Quaternion eyeTilt = Quaternion.Euler(0, side * 34, -side * 12);
+                    Vector3 eye = head + new Vector3(side * .135f, .065f, .087f);
+                    AddPart(eye, new Vector3(.063f, .066f, .044f), eyeTilt, EyeWhite, 12, 8);
+                    Vector3 pupil = eye + eyeTilt * new Vector3(0, .006f, .039f);
+                    AddPart(pupil, new Vector3(.047f, .050f, .022f), eyeTilt, Pupil, 10, 7);
+                    AddPart(pupil + eyeTilt * new Vector3(-.012f, .015f, .021f), Vector3.one * .009f,
                         Quaternion.identity, EyeGlint, 6, 3);
 
                     Vector3 feeler = head + new Vector3(side * .068f, .108f, .024f);

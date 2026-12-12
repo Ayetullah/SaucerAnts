@@ -1,5 +1,6 @@
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -72,8 +73,8 @@ namespace SaucerAnts
             guideCompletedAt = animationTime;
             guideFlight = null;
             guideWalk = null;
-            PlayerPrefs.SetInt(GuideSeenKey, 1);
-            PlayerPrefs.Save();
+            save.SetInt(GuideSeenKey, 1);
+            save.Save();
         }
 
         private int BoardGuideHint(out ulong grains, out float strength)
@@ -175,14 +176,14 @@ namespace SaucerAnts
         {
             restartConfirmationOpen = true;
             restartConfirmationTime = 0;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
         }
 
         private void CloseRestartConfirmation()
         {
             restartConfirmationOpen = false;
-            touchPresses.Clear();
+            pointerInput?.ClearTouches();
             EndPress();
         }
 

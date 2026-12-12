@@ -1,6 +1,7 @@
 using System;
 using UnityEngine;
 using static SaucerAnts.AntPassagePuzzle;
+using static SaucerAnts.AntPassageLayout;
 
 namespace SaucerAnts
 {
@@ -8,6 +9,7 @@ namespace SaucerAnts
     {
         private enum ExitCue { None, Sent, NoPath, NoRoom, Locked }
         private const float ExitCueDuration = .42f;
+        private const float ExitRingDuration = .33f;
         private const float ExitDenialHintDuration = 1.42f;
         private readonly ExitCue[] exitCues = new ExitCue[AntColors.Length];
         private readonly float[] exitCueTimes = new float[AntColors.Length];
@@ -45,7 +47,8 @@ namespace SaucerAnts
         }
 
         private float CueProgress(int exit) => exitCues[exit] == ExitCue.None ? 1 :
-            Mathf.Clamp01((animationTime - exitCueTimes[exit]) / ExitCueDuration);
+            Mathf.Clamp01((animationTime - exitCueTimes[exit]) /
+                (exitCues[exit] == ExitCue.Sent ? ExitRingDuration : ExitCueDuration));
 
         private float ExitNudge(int exit)
         {
@@ -70,10 +73,13 @@ namespace SaucerAnts
             if (t >= 1) return;
             if (exitCues[exit] == ExitCue.Sent)
             {
-                float width = art.width * .96f + Ease(t) * 8;
-                Color gleam = Color.Lerp(Ink(AntColors[exit]), Hex(0xFFE4A2), .62f);
-                Stroke(Centered(art.center + new Vector2(0, 1), width, width * .78f),
-                    WithAlpha(gleam, .8f * (1 - t)), width * .5f);
+                float remaining = 1 - t;
+                float expansion = 1 - remaining * remaining * remaining;
+                float width = rect.width * Mathf.Lerp(.67f, 1.2f, expansion);
+                float height = width * .80f;
+                Color ink = WithAlpha(DisplayInk(AntColors[exit]), .88f * remaining);
+                GUI.DrawTexture(Centered(art.center + new Vector2(0, 1), width, height), Texture2D.whiteTexture,
+                    ScaleMode.StretchToFill, true, 0, ink, 2, height * .5f);
                 return;
             }
 
@@ -96,7 +102,7 @@ namespace SaucerAnts
                 int trays = exitCueTrays[deniedExit];
                 return (trays & (trays - 1)) != 0 ? "No bay for this color" : "Waiting bay is full";
             }
-            return Array.IndexOf(puzzle.Cells, AntColors[deniedExit]) >= 0
+            return puzzle.HasYardAnts(AntColors[deniedExit])
                 ? "No path to this exit" : "No ants left for this exit";
         }
 
@@ -179,7 +185,7 @@ namespace SaucerAnts
                 Rect cell = key ? ExitRect(obstacle.Target) : CellRect(obstacle.Cell);
                 float progress = Ease(age / duration);
                 float spread = 7 * progress;
-                Color ink = key ? Ink(AntColors[obstacle.Target]) : Hex(0x66B7CE);
+                Color ink = key ? DisplayInk(AntColors[obstacle.Target]) : Hex(0x66B7CE);
                 Stroke(Centered(cell.center, cell.width - 3 + spread, cell.height - 3 + spread),
                     WithAlpha(ink, .9f * (1 - progress)), 8);
             }
@@ -197,18 +203,21 @@ namespace SaucerAnts
         private static void DrawExitKey(Rect art, Color targetColor)
         {
             Vector2 center = art.center + new Vector2(0, art.height * ExitMouthOffsetY);
-            float mouthWidth = art.width * ExitMouthRadius;
-            Color keyColor = Color.Lerp(targetColor, Color.white, .32f);
-            Vector2 bow = center + new Vector2(-.23f, -.07f) * mouthWidth;
-            float bowWidth = .40f * mouthWidth;
+            DrawKeyIcon(center, art.width * ExitMouthRadius, Color.Lerp(targetColor, Color.white, .32f));
+        }
+
+        private static void DrawKeyIcon(Vector2 center, float size, Color ink)
+        {
+            Vector2 bow = center + new Vector2(-.23f, -.07f) * size;
+            float bowWidth = .40f * size;
             GUI.DrawTexture(Centered(bow, bowWidth, bowWidth), Texture2D.whiteTexture, ScaleMode.StretchToFill,
-                true, 0, keyColor, .10f * mouthWidth, bowWidth * .5f);
-            Vector2 stemStart = center + new Vector2(-.065f, -.02f) * mouthWidth;
-            Vector2 stemTip = center + new Vector2(.34f, .085f) * mouthWidth;
+                true, 0, ink, .10f * size, bowWidth * .5f);
+            Vector2 stemStart = center + new Vector2(-.065f, -.02f) * size;
+            Vector2 stemTip = center + new Vector2(.34f, .085f) * size;
             Vector2 innerTooth = Vector2.Lerp(stemStart, stemTip, .55f);
-            DrawLine(stemStart, stemTip, keyColor, .115f * mouthWidth);
-            DrawLine(innerTooth, innerTooth + new Vector2(-.04f, .13f) * mouthWidth, keyColor, .095f * mouthWidth);
-            DrawLine(stemTip, stemTip + new Vector2(-.042f, .16f) * mouthWidth, keyColor, .095f * mouthWidth);
+            DrawLine(stemStart, stemTip, ink, .115f * size);
+            DrawLine(innerTooth, innerTooth + new Vector2(-.04f, .13f) * size, ink, .095f * size);
+            DrawLine(stemTip, stemTip + new Vector2(-.042f, .16f) * size, ink, .095f * size);
         }
 
         private static void DrawExitLock(Rect art)
@@ -234,7 +243,7 @@ namespace SaucerAnts
                 FormationTop, FormationTrayWidth, FormationTrayHeight);
         }
 
-        private static Color BayAccent(char color) => Color.Lerp(Ink(color), Navy, .36f);
+        private Color BayAccent(char color) => Color.Lerp(DisplayInk(color), Navy, .36f);
 
         private void DrawTrayCues()
         {
@@ -259,12 +268,13 @@ namespace SaucerAnts
             }
 
             foreach (DispatchMotion flight in flights)
-                for (int ant = flight.LandedCount; ant < flight.Landings.Length; ant++)
+                for (int ant = flight.LandedCount; ant < flight.Dispatch.Arrivals.Count; ant++)
                 {
                     float untilContact = flight.DropAt(ant) + DispatchMotion.DescentTime - flight.Elapsed;
-                    if (untilContact <= 0) continue;
+                    if (untilContact <= 0 ||
+                        !TryVisibleFormationPoint(flight.Dispatch.Arrivals[ant], out Vector2 landing)) continue;
                     float opacity = Mathf.Lerp(.72f, .38f, Ease(flight.Elapsed / .26f)) * Ease(untilContact / .09f);
-                    Stroke(Centered(flight.Landings[ant], 6.5f, 6.5f), WithAlpha(BayAccent(flight.Color), opacity), 3.25f);
+                    Stroke(Centered(landing, 6.5f, 6.5f), WithAlpha(BayAccent(flight.Color), opacity), 3.25f);
                 }
         }
 
@@ -280,7 +290,7 @@ namespace SaucerAnts
             grains = 0;
             strength = 0;
             const float firstPulseAt = .88f, interval = 2.7f, pulseDuration = .74f;
-            if (!CanUseBoard || pointerHeld || puzzle.Level != 0 || puzzle.Moves != 0 || IsCompleted(0) || viewTime < firstPulseAt)
+            if (!CanUseBoard || pointerHeld || puzzle.Level != 0 || puzzle.Moves != 0 || campaign.IsCompleted(0) || viewTime < firstPulseAt)
                 return -1;
             float phase = Mathf.Repeat(viewTime - firstPulseAt, interval) / pulseDuration;
             if (phase >= 1) return -1;
@@ -301,7 +311,7 @@ namespace SaucerAnts
         {
             Rect art = exitArtRects[exit];
             float width = art.width * .96f + strength * 7;
-            Color rim = Color.Lerp(Ink(AntColors[exit]), Hex(0xFFEDB2), .64f);
+            Color rim = Color.Lerp(DisplayInk(AntColors[exit]), Hex(0xFFEDB2), .64f);
             Stroke(Centered(art.center + new Vector2(0, 1), width, width * .78f), WithAlpha(rim, strength), width * .5f);
         }
 
@@ -315,7 +325,7 @@ namespace SaucerAnts
                 int blockedTrays = AllWaitingBaysOccupied() ? allTrays : 0;
                 for (int exit = 0; exit < ExitCount && blockedTrays != allTrays; exit++)
                 {
-                    if (puzzle.Reach(exit).Ants.Count == 0) continue;
+                    if (!puzzle.HasReachableAnt(exit)) continue;
                     int slot = puzzle.WaitingSlot(exit);
                     if (puzzle.FreeWaitingSpace(slot) == 0) blockedTrays |= slot < 0 ? allTrays : 1 << slot;
                 }
