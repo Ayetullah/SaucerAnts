@@ -89,6 +89,7 @@ namespace SaucerAnts
         private readonly List<float> holeDustTimes = new();
         private readonly float[] nextWalkAt = new float[AntColors.Length];
         private const float HoleDustDuration = .32f;
+        private const float GroundTravelDurationScale = 1.18f;
         private const float DeliveryFloorY = FormationTop + 27;
         private const float DeliverySideClearance = 38;
         private const float DeliveryPortOffset = 6;
@@ -148,7 +149,7 @@ namespace SaucerAnts
                         points.Add(CellRect(cell).center);
                     points.Add(Vector2.Lerp(Hole, points[points.Count - 1], .32f));
                     Runs[i] = new Path(points);
-                    RunDurations[i] = Mathf.Min(.445f, .195f + .036f * points.Count);
+                    RunDurations[i] = Mathf.Min(.445f, .195f + .036f * points.Count) * GroundTravelDurationScale;
                     float jump = Mathf.Max(RunDurations[i], nextJump);
                     RunStarts[i] = jump - RunDurations[i];
                     RunsEnd = jump + JumpTime;
@@ -216,10 +217,12 @@ namespace SaucerAnts
                 Target = target;
                 Walk = walk;
                 StartsAt = startsAt;
-                ArrivesAt = startsAt + (walk == null ? 0 : walk.Distance / 150);
-                LungeAt = ArrivesAt + (first ? .12f : 0);
-                HitAt = LungeAt + (first ? .058f : tempo * .38f);
-                EndsAt = HitAt + (first ? .085f : tempo * .62f);
+                const float eatingWalkSpeed = 96f;
+                ArrivesAt = startsAt + (walk == null ? 0 : walk.Distance / eatingWalkSpeed);
+                const float eatingDurationScale = 1.4f;
+                LungeAt = ArrivesAt + (first ? .12f * eatingDurationScale : walk == null ? .075f : 0);
+                HitAt = LungeAt + (first ? .058f : tempo * .38f) * eatingDurationScale;
+                EndsAt = HitAt + Mathf.Max(.10f, (first ? .085f : tempo * .62f) * eatingDurationScale);
             }
         }
 
@@ -227,6 +230,7 @@ namespace SaucerAnts
         {
             private const float HoleEntryHeadway = .13f, TakeoffDistance = 20;
             internal const float WalkingAntSize = 16.5f, MandibleReach = WalkingAntSize * .365f;
+            internal const float EatingAntSize = 20f, EatingSizeTransition = .13f;
             internal const float HopDuration = .22f, DiveDuration = .34f;
             internal readonly Placement Ant;
             internal readonly GrainContact Contact;
@@ -276,7 +280,8 @@ namespace SaucerAnts
                 Route = new Path(route, roundCorners: deliveryCenterX.HasValue, lastRoundedPoint: entryIndex - 2,
                     retraceToWaypoint: entryIndex);
                 Approach = Mathf.Clamp01(1 - MandibleReach / Route.Distance);
-                Duration = Mathf.Clamp(.37f + (Route.Distance * Approach - 95) * .0025f, .31f, 1.25f);
+                Duration = Mathf.Clamp(.37f + (Route.Distance * Approach - 95) * .0025f, .31f, 1.25f) *
+                    GroundTravelDurationScale;
                 float tileSize = pictureFrame.width * tiles[0].Bounds.width;
                 Bites = PlanBites(tiles, tileSize, Route.At(1, out _), Route.At(Approach, out _),
                     StartedAt + Duration, out List<Vector2> retreat);
@@ -289,7 +294,7 @@ namespace SaucerAnts
                 if (retreat[retreat.Count - 1] != holeApproach) retreat.Add(holeApproach);
                 retreat.Add(CollectionHoleCenter - new Vector2(0, TakeoffDistance));
                 ReturnRoute = new Path(retreat, firstRoundedPoint: rollIntoApproach);
-                DiveAt = ReturnAt + Mathf.Clamp(ReturnRoute.Distance / 202, .22f, .95f);
+                DiveAt = ReturnAt + Mathf.Clamp(ReturnRoute.Distance / 202, .22f, .95f) * GroundTravelDurationScale;
                 FinishedAt = DiveAt + DiveDuration;
             }
 
@@ -516,7 +521,8 @@ namespace SaucerAnts
                     scene.Runs[i].At(progress + .11f, out float ahead);
                     float launch = Ease(elapsed / .075f);
                     DrawAnt(point, scene.Color, YardAntSize - launch * 4, Mathf.LerpAngle(0, heading, launch),
-                        gait: elapsed * 9.5f, antennaTurn: launch * Mathf.Clamp(Mathf.DeltaAngle(heading, ahead), -20, 20));
+                        gait: progress * scene.Runs[i].Distance / 23,
+                        antennaTurn: launch * Mathf.Clamp(Mathf.DeltaAngle(heading, ahead), -20, 20));
                     continue;
                 }
 
@@ -666,11 +672,11 @@ namespace SaucerAnts
             float reachPose = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.90f, 1, approach));
             heading = Mathf.LerpAngle(heading, walk.Bites[0].Heading, reachPose);
             heading = Mathf.LerpAngle(0, heading, Ease(t / .075f));
-            float stride = Mathf.Sin(t * 42) * 7 * Mathf.Sin(approach * Mathf.PI);
+            float gait = approach * walk.Approach * route.Distance / 12;
             route.At((approach + .047f) * walk.Approach, out float ahead);
             float antenna = Mathf.Clamp(Mathf.DeltaAngle(heading, ahead), -22, 22) * (1 - reachPose);
             float size = Mathf.Lerp(FormationAntSize, GrainWalk.WalkingAntSize, Ease(approach / .16f));
-            DrawArenaAnt(point, walk.Ant.Color, size, heading + stride, t * 9, antenna);
+            DrawArenaAnt(point, walk.Ant.Color, size, heading, gait, antenna);
         }
 
         private void DrawEatingAnt(GrainWalk walk)
@@ -678,19 +684,21 @@ namespace SaucerAnts
             int index = walk.BitesEaten;
             if (index > 0 && animationTime < walk.Bites[index - 1].EndsAt) index--;
             TileBite bite = walk.Bites[index];
-            const float size = GrainWalk.WalkingAntSize;
+            float growth = Ease((animationTime - walk.Bites[0].ArrivesAt) / GrainWalk.EatingSizeTransition);
+            float size = Mathf.Lerp(GrainWalk.WalkingAntSize, GrainWalk.EatingAntSize, growth);
             if (animationTime < bite.ArrivesAt)
             {
-                float step = Mathf.InverseLerp(bite.StartsAt, bite.ArrivesAt, animationTime);
+                float step = Ease(Mathf.InverseLerp(bite.StartsAt, bite.ArrivesAt, animationTime));
                 Vector2 walking = bite.Walk.At(step, out float stepHeading);
                 stepHeading = Mathf.LerpAngle(stepHeading, bite.Heading, Ease(Mathf.InverseLerp(.7f, 1, step)));
-                DrawArenaAnt(walking, walk.Ant.Color, size, stepHeading, (animationTime - bite.StartsAt) * 9);
+                DrawArenaAnt(walking, walk.Ant.Color, size, stepHeading, step * bite.Walk.Distance / 12);
                 return;
             }
 
             Vector2 forward = AntForward(bite.Heading);
             float reach = Ease(Mathf.InverseLerp(bite.LungeAt, bite.HitAt, animationTime));
             float swallow = Mathf.InverseLerp(bite.HitAt, bite.EndsAt, animationTime);
+            float biteSize = size * (1 + .09f * reach * (1 - Ease(swallow)));
             float lungeDistance = Mathf.Min(2, Vector2.Distance(bite.Stance, bite.Target) * .22f);
             Vector2 point = Vector2.Lerp(bite.Stance + forward * reach * lungeDistance, bite.Target, Ease(swallow));
             int grain = walk.Contact.Grain;
@@ -701,12 +709,17 @@ namespace SaucerAnts
             }
             if (animationTime >= bite.HitAt)
             {
-                DrawBittenTile(grain, bite.TileIndex, point + forward * GrainWalk.MandibleReach, swallow);
+                DrawBittenTile(grain, bite.TileIndex, point + forward * (.365f * biteSize), swallow);
                 if (index != 0) DrawBiteCrumbs(bite.Target, swallow, Ink(walk.Ant.Color));
             }
             float nod = reach * (1 - swallow);
-            float emphasis = index == 0 ? .06f * Mathf.Sin(Mathf.PI * reach) : 0;
-            DrawArenaAnt(point, walk.Ant.Color, size * (1 + emphasis - nod * .06f), bite.Heading, -1, nod * 8);
+            float heading = bite.Heading;
+            if (index > 0 && animationTime < bite.LungeAt)
+            {
+                float turn = Ease(Mathf.InverseLerp(bite.ArrivesAt, bite.LungeAt, animationTime));
+                heading = Mathf.LerpAngle(walk.Bites[index - 1].Heading, heading, turn);
+            }
+            DrawArenaAnt(point, walk.Ant.Color, biteSize, heading, -1, nod * 8);
         }
 
         private void DrawReturnWalk(GrainWalk walk)
@@ -720,8 +733,10 @@ namespace SaucerAnts
             heading = Mathf.LerpAngle(walk.Bites[walk.Bites.Length - 1].Heading, heading, Ease(time / .10f));
             walk.ReturnRoute.At(distance + .06f, out float ahead);
             float antenna = Mathf.Clamp(Mathf.DeltaAngle(heading, ahead), -22, 22);
-            float stride = Mathf.Sin(time * 48) * 6 * Mathf.Sin(progress * Mathf.PI);
-            DrawArenaAnt(point, walk.Ant.Color, GrainWalk.WalkingAntSize, heading + stride, time * 6.2f, antenna);
+            float size = Mathf.Lerp(GrainWalk.EatingAntSize, GrainWalk.WalkingAntSize,
+                Ease(time / GrainWalk.EatingSizeTransition));
+            DrawArenaAnt(point, walk.Ant.Color, size, heading,
+                distance * walk.ReturnRoute.Distance / 12, antenna);
         }
 
         private void DrawArenaAnt(Vector2 point, char color, float size, float heading, float gait, float antenna = 0)
@@ -757,16 +772,21 @@ namespace SaucerAnts
             float clip = sink > 0 ? lip : float.PositiveInfinity;
             float exposedHeight = Mathf.Clamp(clip - point.y + height * .5f, 0, height);
             if (exposedHeight == 0) return;
-            float gait = (walk.DiveAt - walk.ReturnAt) * 6.2f + .7f * Mathf.Min(flight, .24f);
-            int frame = (int)(Mathf.Repeat(gait, 1) * GaitFrameCount);
-            Texture2D art = antGait[walk.Ant.Color][frame];
-            // The downward-facing sprite is turned 180 degrees, so the visible part uses its lower UV rows.
-            Rect exposed = new(point.x - width * .5f, point.y + height * .5f - exposedHeight, width, exposedHeight);
+            float gait = walk.ReturnRoute.Distance / 12 + .7f * Mathf.Min(flight, .24f);
+            Rect uv = AntPoseUv(walk.Ant.Color, gait, 180, out float rotation);
+            float visibleFraction = exposedHeight / height;
+            Rect exposed = new(point.x - width * .5f, point.y - height * .5f, width, exposedHeight);
             Matrix4x4 original = GUI.matrix;
             Color oldTint = GUI.color;
-            GUI.matrix = RotateInDesignSpace(original, point, 180);
+            if (directionalAntPoses) uv.yMin = uv.yMax - uv.height * visibleFraction;
+            else
+            {
+                uv.height *= visibleFraction;
+                exposed.y = point.y + height * .5f - exposedHeight;
+                GUI.matrix = RotateInDesignSpace(original, point, rotation);
+            }
             GUI.color = new Color(brightness, brightness, brightness);
-            GUI.DrawTextureWithTexCoords(exposed, art, new Rect(0, 0, 1, exposedHeight / height));
+            GUI.DrawTextureWithTexCoords(exposed, antPoseAtlas, uv);
             GUI.color = oldTint;
             GUI.matrix = original;
         }
@@ -1000,38 +1020,30 @@ namespace SaucerAnts
 
         private void PrepareAntPoses()
         {
-            const int frameSize = 96;
-            Color32[] pixels = RenderAntPoses(frameSize);
-            bool fallback = pixels == null;
-            int sourceRows = AntColors.Length;
-            if (fallback)
+            Color32[] pixels = RenderAntPoses(AntPoseSize);
+            directionalAntPoses = pixels != null;
+            antPoseSize = directionalAntPoses ? AntPoseSize : LegacyAntPoseSize;
+            int width = PosesPerHeading * antPoseSize;
+            if (directionalAntPoses)
             {
-                Texture2D sheet = LoadInterfaceTexture("glossy-ants", readable: true);
-                pixels = sheet.GetPixels32();
-                sourceRows = sheet.height / frameSize;
-                Release(sheet);
+                antPoseAtlas = Upload(width * AntHeadingCount, antPoseSize * AntColors.Length, pixels);
+                return;
             }
-            int sheetWidth = (GaitFrameCount + 1) * frameSize;
-            var frame = new Color32[frameSize * frameSize];
+
+            Texture2D sheet = LoadInterfaceTexture("glossy-ants", readable: true);
+            Color32[] source = sheet.GetPixels32();
+            int sourceRows = sheet.height / antPoseSize;
+            Release(sheet);
+            int rowSize = width * antPoseSize;
+            var rowPixels = new Color32[rowSize];
+            pixels = new Color32[rowSize * AntColors.Length];
             for (int row = 0; row < AntColors.Length; row++)
             {
-                char color = AntColors[row];
-                int y = (sourceRows - row % sourceRows - 1) * frameSize;
-                var gait = new Texture2D[GaitFrameCount];
-                for (int column = 0; column <= gait.Length; column++)
-                {
-                    for (int line = 0; line < frameSize; line++)
-                    {
-                        int offset = (y + line) * sheetWidth + column * frameSize;
-                        Array.Copy(pixels, offset, frame, line * frameSize, frameSize);
-                    }
-                    if (fallback && row >= sourceRows) MatchTintPixels(frame, Ink(color), 1.12f, .12f);
-                    Texture2D pose = Upload(frameSize, frameSize, frame);
-                    if (column == 0) ants[color] = pose;
-                    else gait[column - 1] = pose;
-                }
-                antGait[color] = gait;
+                Array.Copy(source, (sourceRows - row % sourceRows - 1) * rowSize, rowPixels, 0, rowSize);
+                if (row >= sourceRows) MatchTintPixels(rowPixels, Ink(AntColors[row]), 1.12f, .12f);
+                Array.Copy(rowPixels, 0, pixels, (AntColors.Length - row - 1) * rowSize, rowSize);
             }
+            antPoseAtlas = Upload(width, antPoseSize * AntColors.Length, pixels);
         }
 
         private static float SurfaceGrain(int x, int y)

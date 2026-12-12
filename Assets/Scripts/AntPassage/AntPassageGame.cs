@@ -25,9 +25,7 @@ namespace SaucerAnts
         private readonly Dictionary<int, Vector2> touchPresses = new();
         private readonly Rect[] exitArtRects = new Rect[AntColors.Length];
         private const int GaitFrameCount = 8;
-        private const float AntHeadFraction = .365f;
-        private readonly Dictionary<char, Texture2D> ants = new(), exits = new();
-        private readonly Dictionary<char, Texture2D[]> antGait = new();
+        private readonly Dictionary<char, Texture2D> exits = new();
         private Texture2D background, arenaSurface, soil, saucerHull, saucerDome, beam, deliveryShadow;
         private GUIStyle type;
         private float scale = 1;
@@ -52,16 +50,13 @@ namespace SaucerAnts
             Release(splashArtwork);
             Release(splashMasks);
             splashArtwork = splashMasks = null;
-            foreach (Texture2D texture in ants.Values) Release(texture);
-            foreach (Texture2D[] poses in antGait.Values)
-                foreach (Texture2D pose in poses) Release(pose);
+            Release(antPoseAtlas);
+            antPoseAtlas = null;
             ReleaseExitArt();
             ReleaseSandArt();
             ReleaseArenaArt();
             Release(coinIcon);
             coinIcon = null;
-            ants.Clear();
-            antGait.Clear();
             Release(background);
             Release(arenaSurface);
             Release(soil);
@@ -286,7 +281,7 @@ namespace SaucerAnts
             int trays = 0;
             int hint = -1;
             float hintStrength = 1;
-            if (group != null) PreviewDispatch(exit, group, out grains, out trays);
+            if (group != null) trays = PreviewWaitingTray(exit, group);
             else if (guideExit >= 0)
             {
                 hint = guideExit;
@@ -315,18 +310,18 @@ namespace SaucerAnts
             return keyboardExit;
         }
 
-        private void PreviewDispatch(int exit, Group group, out ulong grains, out int trays)
+        private int PreviewWaitingTray(int exit, Group group)
         {
             EnsureFigure(puzzle.Level);
             int waiting = 0;
             foreach (Placement ant in puzzle.Waiting)
                 if (ant.Color == AntColors[exit]) waiting++;
-            grains = animalLayers[puzzle.Level].PreviewContacts(puzzle.RemainingGrains, exit,
+            ulong grains = animalLayers[puzzle.Level].PreviewContacts(puzzle.RemainingGrains, exit,
                 reservedGrains, waiting, group.Ants.Count);
             int collecting = 0;
             for (ulong grainsLeft = grains; grainsLeft != 0; grainsLeft &= grainsLeft - 1) collecting++;
             int slot = puzzle.WaitingSlot(exit);
-            trays = slot >= 0 && collecting < group.Ants.Count ? 1 << slot : 0;
+            return slot >= 0 && collecting < group.Ants.Count ? 1 << slot : 0;
         }
 
         private void DrawArena(ulong previewGrains, int previewTrays, float previewStrength)
@@ -545,25 +540,13 @@ namespace SaucerAnts
         private void DrawAnt(Vector2 point, char ink, float size, float angle = 0, float alpha = 1,
             float gait = -1, float antennaTurn = 0)
         {
+            Rect uv = AntPoseUv(ink, gait, angle + antennaTurn * .13f, out float rotation);
             Matrix4x4 old = GUI.matrix;
-            GUI.matrix = RotateInDesignSpace(old, point, angle);
-            Texture2D art = gait < 0 ? ants[ink] : antGait[ink][(int)(Mathf.Repeat(gait, 1) * GaitFrameCount)];
-            Rect rect = Centered(point, size, size);
-            if (Mathf.Abs(antennaTurn) < .5f)
-                Texture(rect, art, alpha);
-            else
-            {
-                const float head = AntHeadFraction;
-                float neck = rect.y + size * head;
-                Color tint = GUI.color;
-                GUI.color = WithAlpha(Color.white, alpha);
-                GUI.DrawTextureWithTexCoords(new Rect(rect.x, neck, size, size * (1 - head)),
-                    art, new Rect(0, 0, 1, 1 - head));
-                GUI.matrix = RotateInDesignSpace(GUI.matrix, new Vector2(point.x, neck), antennaTurn);
-                GUI.DrawTextureWithTexCoords(new Rect(rect.x, rect.y, size, size * head + .4f),
-                    art, new Rect(0, 1 - head - .4f / size, 1, head + .4f / size));
-                GUI.color = tint;
-            }
+            Color tint = GUI.color;
+            GUI.matrix = RotateInDesignSpace(old, point, rotation);
+            GUI.color = WithAlpha(Color.white, alpha);
+            GUI.DrawTextureWithTexCoords(Centered(point, size, size), antPoseAtlas, uv);
+            GUI.color = tint;
             GUI.matrix = old;
         }
     }
