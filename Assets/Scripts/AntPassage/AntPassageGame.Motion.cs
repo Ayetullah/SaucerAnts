@@ -434,15 +434,7 @@ namespace SaucerAnts
             if (firstBite) PlayPickupFeedback();
             StartAvailableWalks();
             if (wasAnimating && !IsAnimating)
-            {
                 puzzle.Finish(animalLayers[puzzle.Level]);
-                if (paidAttemptCheckpoint != null && puzzle.Result == Outcome.Playing)
-                {
-                    // A settled board contains every remaining ant and has no pending bites or landings.
-                    paidAttemptCheckpoint = puzzle.SaveExtraBayCheckpoint();
-                    SaveEconomy();
-                }
-            }
         }
 
         private void StartAvailableWalks()

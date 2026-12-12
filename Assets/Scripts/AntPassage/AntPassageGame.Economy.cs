@@ -14,25 +14,23 @@ namespace SaucerAnts
         private int spentCoins;
         private int Lives { get; set; } = MaximumLives;
         private long nextLifeUtcTicks, failureUtcTicks;
-        private string paidAttemptCheckpoint;
         private bool livesOpen;
         private (int Count, long NextLife, int Balance) LivesPopupContent => (Lives, nextLifeUtcTicks, CoinBalance);
         private (int Count, long NextLife, int Balance) dismissedLives;
 
-        private AntPassagePuzzle LoadEconomy()
+        private void LoadEconomy()
         {
             spentCoins = 0;
             Lives = MaximumLives;
             nextLifeUtcTicks = failureUtcTicks = 0;
-            paidAttemptCheckpoint = null;
-            if (!playSession) return null;
+            if (!playSession) return;
 
             string[] fields = PlayerPrefs.GetString(EconomyKey).Split('|', 5);
             if (fields.Length < 4 ||
                 !int.TryParse(fields[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int spent) ||
                 !int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int lives) ||
                 !long.TryParse(fields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long next) ||
-                !long.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out long failure)) return null;
+                !long.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out long failure)) return;
 
             spentCoins = Mathf.Clamp(spent, 0, EarnedCoins);
             Lives = Mathf.Clamp(lives, 0, MaximumLives);
@@ -41,19 +39,13 @@ namespace SaucerAnts
 
             long now = DateTime.UtcNow.Ticks;
             bool abandonedFailure = failureUtcTicks != 0;
-            bool refundedArchivedBay = false;
-            AntPassagePuzzle restoredAttempt = null;
             if (!abandonedFailure && fields.Length == 5 && spentCoins >= ContinuePrice)
             {
-                restoredAttempt = AntPassagePuzzle.RestoreExtraBayCheckpoint(fields[4]);
-                if (restoredAttempt != null && restoredAttempt.Level < 0)
-                {
-                    spentCoins -= ContinuePrice;
-                    refundedArchivedBay = true;
-                    restoredAttempt = null;
-                }
-                else if (restoredAttempt != null && IsUnlocked(restoredAttempt.Level)) paidAttemptCheckpoint = fields[4];
-                else restoredAttempt = null;
+                // Migrate the level selection from older paid attempts without restoring the board.
+                AntPassagePuzzle legacyAttempt = AntPassagePuzzle.RestoreExtraBayCheckpoint(fields[4]);
+                if (legacyAttempt != null && legacyAttempt.Level < 0) spentCoins -= ContinuePrice;
+                else if (legacyAttempt != null && IsUnlocked(legacyAttempt.Level) && !PlayerPrefs.HasKey(LastAttemptKey))
+                    PlayerPrefs.SetInt(LastAttemptKey, legacyAttempt.Definition.Specimen);
             }
             if (abandonedFailure)
             {
@@ -63,31 +55,16 @@ namespace SaucerAnts
                 failureUtcTicks = 0;
             }
             bool restored = RestoreLivesAt(now);
-            if (abandonedFailure || restored || refundedArchivedBay) SaveEconomy();
-            return restoredAttempt;
+            if (abandonedFailure || restored || fields.Length == 5) SaveEconomy();
         }
 
         private void SaveEconomy()
         {
             if (!playSession) return;
-            WriteEconomy();
-            PlayerPrefs.Save();
-        }
-
-        private void WriteEconomy()
-        {
-            if (!playSession) return;
             string value = string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}|{3}",
                 spentCoins, Lives, nextLifeUtcTicks, failureUtcTicks);
-            if (paidAttemptCheckpoint != null) value += "|" + paidAttemptCheckpoint;
             PlayerPrefs.SetString(EconomyKey, value);
-        }
-
-        private void DiscardPaidAttempt()
-        {
-            if (paidAttemptCheckpoint == null) return;
-            paidAttemptCheckpoint = null;
-            SaveEconomy();
+            PlayerPrefs.Save();
         }
 
         private void RefreshLives()
@@ -126,7 +103,6 @@ namespace SaucerAnts
             long now = DateTime.UtcNow.Ticks;
             RestoreLivesAt(now);
             failureUtcTicks = now;
-            paidAttemptCheckpoint = null;
             SaveEconomy();
         }
 
@@ -148,7 +124,6 @@ namespace SaucerAnts
 
             LoseLifeAt(now);
             failureUtcTicks = 0;
-            paidAttemptCheckpoint = null;
             SaveEconomy();
             return true;
         }
@@ -159,7 +134,6 @@ namespace SaucerAnts
             spentCoins += ContinuePrice;
             failureUtcTicks = 0;
             RestoreLivesAt(DateTime.UtcNow.Ticks);
-            paidAttemptCheckpoint = puzzle.SaveExtraBayCheckpoint();
             SaveEconomy();
             return true;
         }

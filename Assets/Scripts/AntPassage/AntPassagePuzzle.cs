@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text;
 
 namespace SaucerAnts
 {
@@ -429,15 +428,6 @@ namespace SaucerAnts
             WaitingSlotCount++;
             Result = Outcome.Playing;
             return true;
-        }
-
-        internal string SaveExtraBayCheckpoint()
-        {
-            var formation = new StringBuilder(Waiting.Count * 3);
-            foreach (Placement ant in Waiting)
-                formation.Append((char)('0' + ant.Slot)).Append((char)('A' + ant.Seat)).Append(ant.Color);
-            return string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2:X}:{3}:{4}",
-                Definition.Specimen, Moves, RemainingGrains, new string(Cells), formation);
         }
 
         internal static AntPassagePuzzle RestoreExtraBayCheckpoint(string checkpoint)

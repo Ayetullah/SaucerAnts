@@ -263,24 +263,17 @@ namespace SaucerAnts
 
         private void DrawHeader(bool showSettings = true)
         {
-            DrawRoundControl(ResetButton);
-            DrawResetGlyph(ResetButton.center, Navy);
+            PrepareBoardControlGlyphs();
+            Vector2 restartCenter = DrawHeaderButtonFace(ResetButton);
+            if (boardRestartGlyph != null)
+                Texture(Centered(restartCenter, 25, 27), boardRestartGlyph);
+            else
+                DrawResetGlyph(restartCenter, HeaderGlyphFill);
 
             Label(BoardLevelLabel, $"Level {puzzle.Level + 1}", Navy, 25, true, TextAnchor.MiddleCenter);
 
-            if (showSettings)
-            {
-                DrawRoundControl(BoardSettingsButton);
-                DrawSettingsGlyph(BoardSettingsButton.center);
-            }
+            if (showSettings) DrawSettingsGlyph(BoardSettingsButton);
             DrawBoardStatus();
-        }
-
-        private void DrawRoundControl(Rect rect, float alpha = 1)
-        {
-            Color fill = Hex(IsHolding(rect) ? 0xD9E2CCu : 0xE8EDDFu);
-            RaisedPanel(rect, WithAlpha(fill, alpha), WithAlpha(Hex(0xC6CFB9), alpha),
-                WithAlpha(Hex(0xD6CEB8), alpha), rect.width * .5f);
         }
 
         private void DrawGame()
@@ -339,7 +332,6 @@ namespace SaucerAnts
         private void DrawArena(ulong previewGrains, int previewTrays, float previewStrength)
         {
             DrawArenaSurface();
-            Label(new Rect(25, ArenaTop + 3, 201, 27), AntPassageLevels.FigureName(puzzle.Level), TextColor, 20, true);
             DrawAnimalTiles(puzzle.RemainingGrains, previewGrains, previewStrength);
             DrawCollectionHole();
             DrawFormation(previewTrays);

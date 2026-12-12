@@ -164,7 +164,7 @@ namespace SaucerAnts
             RaisedPanel(card, WithAlpha(MenuNight, .98f * alpha), WithAlpha(Hex(0x7F8E72), alpha),
                 WithAlpha(Hex(0x061B21), alpha), 24);
             Label(new Rect(45, 264, 197, 46), "Paused", WithAlpha(WarmGold, alpha), 33, true);
-            Label(new Rect(46, 319, 298, 26), $"Level {puzzle.Level + 1} · {AntPassageLevels.FigureName(puzzle.Level)}",
+            Label(new Rect(46, 319, 298, 26), $"Level {puzzle.Level + 1}",
                 WithAlpha(Panel, alpha), 16);
             DrawCloseButton(PauseClose, alpha);
             DrawOutcomeButton(PauseRestart, "Restart level", false, alpha);

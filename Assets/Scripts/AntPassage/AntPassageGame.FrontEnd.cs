@@ -22,19 +22,19 @@ namespace SaucerAnts
             float t = viewTime;
             DrawMenuBackdrop(t);
 
-            int level = resumeMatch ? puzzle.Level : NextUnfinishedLevel();
+            bool showCompletion = CampaignComplete && !resumeMatch && relaunchLevel < 0;
+            int level = resumeMatch ? puzzle.Level : relaunchLevel >= 0 ? relaunchLevel : NextUnfinishedLevel();
             float caption = Ease((t - .17f) / .32f);
             Label(new Rect(24, 627 + 6 * (1 - caption), 342, 21),
-                CampaignComplete && !resumeMatch ? $"All {LevelCount} levels complete" :
+                showCompletion ? $"All {LevelCount} levels complete" :
                     $"Level {level + 1}  ·  {AntPassageLevels.FigureName(level)}", WithAlpha(Hex(0xE3EDF0), caption),
                 15, true, TextAnchor.MiddleCenter);
 
-            DrawHomeButton(PlayButton, resumeMatch ? "Continue" : CampaignComplete ? "Replay levels" : "Play", true);
+            DrawHomeButton(PlayButton, resumeMatch ? "Continue" : showCompletion ? "Replay levels" : "Play", true);
             DrawHomeButton(LevelsButton, "Levels", false);
             float headerReveal = Ease(Mathf.InverseLerp(.14f, MenuHeaderRevealEnd, t));
             DrawStatusCapsule(MenuStatusFrame, MenuLivesButton, headerReveal);
-            DrawRoundControl(SettingsButton, headerReveal);
-            DrawSettingsGlyph(SettingsButton.center, headerReveal);
+            DrawSettingsGlyph(SettingsButton, headerReveal, showBackground: false);
             if (t < .23f)
                 DrawVeil(menuFadeColor, 1 - Ease(t / .23f));
         }

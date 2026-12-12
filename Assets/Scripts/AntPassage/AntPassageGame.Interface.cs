@@ -13,6 +13,7 @@ namespace SaucerAnts
         private const string PreviousProgressKey = "AntPassage.CompletedLevels.v2";
         private const string PreviousCampaignProgressKey = "AntPassage.CampaignProgress.v3";
         private const string ProgressKey = "AntPassage.CampaignProgress.v4";
+        private const string LastAttemptKey = "AntPassage.LastAttemptSpecimen.v1";
         private const string LevelRevealsKey = "AntPassage.LevelReveals.v1";
         private const int LevelsPerPage = 5;
         private const int PracticeLevelCount = 3;
@@ -41,6 +42,7 @@ namespace SaucerAnts
         private ulong pendingLevelCompletions, pendingLevelUnlocks, pageLevelCompletions, pageLevelUnlocks;
         private int pendingCoinReward;
         private int focusedLevel, levelPage, selectedLevel = -1;
+        private int relaunchLevel = -1;
         private bool resumeMatch, retrySweep, pauseReturnFade;
 
         private bool CanUseBoard => !PopupVisible && !restartConfirmationOpen && view == GameView.Play &&
@@ -66,19 +68,17 @@ namespace SaucerAnts
             previouslyUnlockedLevels = 0;
             archivedCompletions = 0;
             completedLevels = playSession ? ReadCompletedLevels() : 0;
-            AntPassagePuzzle restoredAttempt = LoadEconomy();
+            LoadEconomy();
             ReadLevelReveals();
             guideSeen = completedLevels != 0 || (playSession && PlayerPrefs.GetInt(GuideSeenKey) != 0);
             soundOff = !playSession || PlayerPrefs.GetInt(SoundOffKey, 1) == 1;
             musicOff = !playSession || PlayerPrefs.GetInt(MusicOffKey, 1) == 1;
             hapticsOff = playSession && PlayerPrefs.GetInt(HapticsOffKey) == 1;
-            resumeMatch = restoredAttempt != null;
-            StartLevel(0);
-            if (restoredAttempt != null)
-            {
-                puzzle = restoredAttempt;
-                landedAnts.AddRange(puzzle.Waiting);
-            }
+            int specimen = playSession ? PlayerPrefs.GetInt(LastAttemptKey, -1) : -1;
+            int level = AntPassageLevels.LevelForSpecimen(specimen);
+            relaunchLevel = level >= 0 && IsUnlocked(level) ? level : -1;
+            resumeMatch = false;
+            StartLevel(Mathf.Max(0, relaunchLevel));
             ChangeView(playSession ? GameView.Splash : GameView.Play);
             if (!playSession) viewTime = BoardEntryFade;
         }
@@ -218,8 +218,13 @@ namespace SaucerAnts
                 OpenLives();
                 return;
             }
-            DiscardPaidAttempt();
             StartLevel(level);
+            if (playSession && PlayerPrefs.GetInt(LastAttemptKey, -1) != puzzle.Definition.Specimen)
+            {
+                PlayerPrefs.SetInt(LastAttemptKey, puzzle.Definition.Specimen);
+                PlayerPrefs.Save();
+            }
+            relaunchLevel = -1;
             resumeMatch = false;
             ChangeView(GameView.Transition);
         }
@@ -228,7 +233,8 @@ namespace SaucerAnts
         {
             if (!resumeMatch)
             {
-                if (CampaignComplete) ChangeView(GameView.Levels);
+                if (relaunchLevel >= 0) OpenLevel(relaunchLevel);
+                else if (CampaignComplete) ChangeView(GameView.Levels);
                 else OpenLevel(NextUnfinishedLevel());
                 return;
             }
@@ -253,7 +259,6 @@ namespace SaucerAnts
 
         private void RestartLevel()
         {
-            DiscardPaidAttempt();
             StartLevel(puzzle.Level);
             ChangeView(GameView.Play);
             retrySweep = true;
@@ -313,6 +318,7 @@ namespace SaucerAnts
                 PlayBoardTone(WonLevel ? BoardTone.Clear : BoardTone.Stuck);
                 touchPresses.Clear();
                 EndPress();
+                bool clearedAttempt = WonLevel && ClearLastAttempt();
                 if (puzzle.Result == Outcome.Won && !IsCompleted(puzzle.Level))
                 {
                     ulong level = 1UL << puzzle.Level;
@@ -324,15 +330,10 @@ namespace SaucerAnts
                     PlayerPrefs.SetString(ProgressKey, string.Format(CultureInfo.InvariantCulture, "{0:X}|{1:X}",
                         AntPassageLevels.ToSpecimenMask(completedLevels) | archivedCompletions,
                         AntPassageLevels.ToSpecimenMask(previouslyUnlockedLevels)));
-                    if (paidAttemptCheckpoint != null)
-                    {
-                        paidAttemptCheckpoint = null;
-                        WriteEconomy();
-                    }
                     SaveLevelReveals();
                 }
                 else if (!WonLevel && CostsLife) MarkFailedAttempt();
-                else DiscardPaidAttempt();
+                else if (clearedAttempt) PlayerPrefs.Save();
             }
             resultTime += delta;
             if (CoinFlightActive)
@@ -511,15 +512,22 @@ namespace SaucerAnts
 
         private void EndFailedAttempt(bool retry)
         {
+            if (!retry && ClearLastAttempt()) PlayerPrefs.Save();
             if (CostsLife && !SpendAttemptLife()) return;
             if (retry) RestartLevel();
             else ChangeView(GameView.Levels);
         }
 
+        private bool ClearLastAttempt()
+        {
+            if (!playSession || !PlayerPrefs.HasKey(LastAttemptKey)) return false;
+            PlayerPrefs.DeleteKey(LastAttemptKey);
+            return true;
+        }
+
         private bool SpendAttemptLife()
         {
             if (TryLoseLife() && Lives > 0) return true;
-            DiscardPaidAttempt();
             resumeMatch = false;
             ChangeView(GameView.Levels);
             OpenLives();
@@ -797,7 +805,7 @@ namespace SaucerAnts
             bool overflow = puzzle.Result == Outcome.Overflow;
             string title = won ? "Level complete" : overflow ? "Out of space" : "No path available";
             Label(new Rect(36, 353, 318, 64), title, WithAlpha(Panel, reveal), 29, true, TextAnchor.MiddleCenter);
-            string detail = won ? $"Tiles cleared · {AntPassageLevels.FigureName(puzzle.Level)}"
+            string detail = won ? "Tiles cleared"
                 : !overflow ? "The remaining ants can't reach a matching exit."
                 : AllWaitingBaysOccupied() ? "All waiting bays are occupied." : "The matching waiting bay is full.";
             Rect detailRect = pendingCoinReward > 0 ? new Rect(47, 413, 296, 24) : new Rect(47, 417, 296, 32);
