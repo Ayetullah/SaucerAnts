@@ -18,10 +18,12 @@ namespace SaucerAnts
             TextColor = Hex(0x19383E), Muted = Hex(0x506863), WarmGold = Hex(0xF4CD88);
         private static readonly Rect ResetButton = new(12, 10, 44, 44);
         private static readonly Rect BoardLevelLabel = new(128, 10, 134, 36);
+        private static readonly string[] WaitingCountText = BuildWaitingCountText();
         private static readonly Rect ArenaFloor = new(23, 104 + BoardTopShift, 344, 170);
         private static readonly Rect Ground = new(12, ArenaBottom + 10, 366, 390 - BoardTopShift);
 
         private AntPassagePuzzle puzzle;
+        private string boardLevelText;
         private readonly Dictionary<int, Vector2> touchPresses = new();
         private readonly Rect[] exitArtRects = new Rect[AntColors.Length];
         private const int GaitFrameCount = 8;
@@ -78,6 +80,7 @@ namespace SaucerAnts
         private void StartLevel(int level)
         {
             puzzle = new AntPassagePuzzle(level);
+            boardLevelText = $"Level {level + 1}";
             ResetAnimations();
             ResetBoardCues();
             ResetBoardGuide();
@@ -265,7 +268,7 @@ namespace SaucerAnts
             else
                 DrawResetGlyph(restartCenter, HeaderGlyphFill);
 
-            Label(BoardLevelLabel, $"Level {puzzle.Level + 1}", Navy, 25, true, TextAnchor.MiddleCenter);
+            Label(BoardLevelLabel, boardLevelText, Navy, 25, true, TextAnchor.MiddleCenter);
 
             if (showSettings) DrawSettingsGlyph(BoardSettingsButton);
             DrawBoardStatus();
@@ -359,9 +362,17 @@ namespace SaucerAnts
                 int remaining = puzzle.FreeWaitingSpace(slot);
                 Color fill = remaining == 0 ? Hex(0x8C5133) : Hex(0xFAF5E8);
                 PanelRect(badge, fill, 5);
-                Label(badge, remaining.ToString(), remaining == 0 ? Panel : TextColor,
+                Label(badge, WaitingCountText[remaining], remaining == 0 ? Panel : TextColor,
                     10, true, TextAnchor.MiddleCenter);
             }
+        }
+
+        private static string[] BuildWaitingCountText()
+        {
+            var labels = new string[SlotCapacity + 1];
+            for (int count = 0; count < labels.Length; count++)
+                labels[count] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return labels;
         }
 
         private void DrawYard(Group highlight)

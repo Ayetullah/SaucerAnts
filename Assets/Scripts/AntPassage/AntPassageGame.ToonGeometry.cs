@@ -6,7 +6,10 @@ namespace SaucerAnts
 {
     public sealed partial class AntPassageGame
     {
-        private Color32[] RenderToonMesh(Mesh mesh, Material material, int width, int height, Matrix4x4 projection)
+        private static readonly int PoseTintId = Shader.PropertyToID("_PoseTint");
+
+        private Color32[] RenderToonMesh(Mesh mesh, Material material, int width, int height, Matrix4x4 projection,
+            Color[] rowTints = null)
         {
             var descriptor = new RenderTextureDescriptor(width, height, RenderTextureFormat.ARGB32, 24) { msaaSamples = 4 };
             descriptor.msaaSamples = SystemInfo.GetRenderTextureSupportedMSAASampleCount(descriptor);
@@ -19,7 +22,19 @@ namespace SaucerAnts
                 commands.SetRenderTarget(target);
                 commands.ClearRenderTarget(true, true, Color.clear);
                 commands.SetViewProjectionMatrices(Matrix4x4.Translate(new Vector3(0, 0, -4)), projection);
-                commands.DrawMesh(mesh, Matrix4x4.identity, material, 0, 0);
+                if (rowTints == null) commands.DrawMesh(mesh, Matrix4x4.identity, material, 0, 0);
+                else
+                {
+                    var properties = new MaterialPropertyBlock();
+                    for (int row = 0; row < rowTints.Length; row++)
+                    {
+                        // Vertex RGB is already in the project's authoring space.
+                        Color tint = rowTints[row];
+                        properties.SetVector(PoseTintId, new Vector4(tint.r, tint.g, tint.b, 1));
+                        Vector3 offset = new(0, rowTints.Length - row - 1, 0);
+                        commands.DrawMesh(mesh, Matrix4x4.Translate(offset), material, 0, 0, properties);
+                    }
+                }
                 Graphics.ExecuteCommandBuffer(commands);
 
                 RenderTexture.active = target;
@@ -58,7 +73,7 @@ namespace SaucerAnts
             internal Mesh BuildMesh(string meshName)
             {
                 var mesh = new Mesh { name = meshName, hideFlags = HideFlags.HideAndDontSave,
-                    indexFormat = IndexFormat.UInt32 };
+                    indexFormat = vertices.Count <= ushort.MaxValue ? IndexFormat.UInt16 : IndexFormat.UInt32 };
                 mesh.SetVertices(vertices);
                 mesh.SetNormals(normals);
                 mesh.SetColors(colors);
@@ -75,19 +90,22 @@ namespace SaucerAnts
 
             protected void AddQuad(int first, int next, int lower, int lowerNext)
             {
+                AddTriangle(first, lower, next);
+                AddTriangle(next, lower, lowerNext);
+            }
+
+            protected void AddTriangle(int first, int second, int third)
+            {
                 triangles.Add(first);
-                triangles.Add(lower);
-                triangles.Add(next);
-                triangles.Add(next);
-                triangles.Add(lower);
-                triangles.Add(lowerNext);
+                triangles.Add(second);
+                triangles.Add(third);
             }
 
             protected void AddEllipsoid(Vector3 center, Vector3 radius, Quaternion rotation, Color color, int sides, int rings,
                 float taper = 0)
             {
                 int first = vertices.Count;
-                for (int ring = 0; ring <= rings; ring++)
+                for (int ring = 1; ring < rings; ring++)
                 {
                     float latitude = Mathf.PI * ring / rings;
                     float slice = Mathf.Sin(latitude), y = Mathf.Cos(latitude);
@@ -100,11 +118,22 @@ namespace SaucerAnts
                         Vector3 normal = new(sphere.x / (radius.x * radial),
                             (y - taper * slice * slice / radial) / radius.y, sphere.z / (radius.z * radial));
                         AddVertex(center + rotation * Vector3.Scale(shape, radius), rotation * normal.normalized, color);
-                        if (ring == rings) continue;
-                        int a = first + ring * sides + side;
-                        int b = first + ring * sides + (side + 1) % sides;
+                        if (ring == rings - 1) continue;
+                        int a = first + (ring - 1) * sides + side;
+                        int b = first + (ring - 1) * sides + (side + 1) % sides;
                         AddQuad(a, b, a + sides, b + sides);
                     }
+                }
+                int top = VertexCount;
+                AddVertex(center + rotation * new Vector3(0, radius.y, 0), rotation * Vector3.up, color);
+                int bottom = VertexCount;
+                AddVertex(center + rotation * new Vector3(0, -radius.y, 0), rotation * Vector3.down, color);
+                int lastRing = first + (rings - 2) * sides;
+                for (int side = 0; side < sides; side++)
+                {
+                    int next = (side + 1) % sides;
+                    AddTriangle(top, first + side, first + next);
+                    AddTriangle(lastRing + side, bottom, lastRing + next);
                 }
             }
         }

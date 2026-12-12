@@ -22,17 +22,16 @@ namespace SaucerAnts
             int columns = PosesPerHeading * AntHeadingCount, rows = MatchColors.Length;
             int width = columns * frameSize, height = rows * frameSize;
             var geometry = new AntGeometry();
-            for (int row = 0; row < rows; row++)
-                for (int column = 0; column < columns; column++)
-                {
-                    int frame = column % PosesPerHeading;
-                    geometry.AddAnt(new Vector3(column, rows - row - 1), MatchColors[row],
-                        frame == 0 ? 0 : (frame - 1) * 2 * Mathf.PI / GaitFrameCount, frame != 0,
-                        column / PosesPerHeading * 45);
-                }
+            for (int column = 0; column < columns; column++)
+            {
+                int frame = column % PosesPerHeading;
+                geometry.AddAnt(new Vector3(column, 0),
+                    frame == 0 ? 0 : (frame - 1) * 2 * Mathf.PI / GaitFrameCount, frame != 0,
+                    column / PosesPerHeading * 45);
+            }
 
             return RenderToonMesh(geometry.BuildMesh("Ant pose geometry"), material, width, height,
-                Matrix4x4.Ortho(0, columns, 0, rows, .1f, 8f));
+                Matrix4x4.Ortho(0, columns, 0, rows, .1f, 8f), MatchColors);
         }
 
         private Rect AntPoseUv(char ink, float gait, float heading, out float rotation)
@@ -56,13 +55,13 @@ namespace SaucerAnts
             private Quaternion pose;
             private Vector3 origin;
 
-            internal void AddAnt(Vector3 offset, Color shell, float cycle, bool walking, int heading)
+            internal void AddAnt(Vector3 offset, float cycle, bool walking, int heading)
             {
                 origin = offset;
                 pose = Quaternion.Euler(-31, 0, 0) * Quaternion.Euler(0, 0, -heading);
-                Color body = WithAlpha(shell, .27f);
-                Color legs = new(shell.r * .79f, shell.g * .79f, shell.b * .79f, .20f);
-                Color joints = new(shell.r * .91f, shell.g * .91f, shell.b * .91f, .23f);
+                Color body = TintedSurface(1, .27f);
+                Color legs = TintedSurface(.79f, .20f);
+                Color joints = TintedSurface(.91f, .23f);
                 float bob = walking ? .012f * Mathf.Sin(cycle * 2) : 0;
                 float sway = walking ? .012f * Mathf.Sin(cycle) : 0;
                 var thorax = new Vector3(.50f, .504f, .141f + bob);
@@ -80,14 +79,14 @@ namespace SaucerAnts
                     Vector3 pupil = eye + new Vector3(side * .017f, .016f, .030f);
                     AddPart(pupil, new Vector3(.031f, .039f, .017f), eyeTilt, Pupil, 10, 7);
                     AddPart(pupil + new Vector3(-.009f, .011f, .015f), Vector3.one * .011f,
-                        Quaternion.identity, EyeGlint, 7, 4);
+                        Quaternion.identity, EyeGlint, 6, 3);
 
                     Vector3 feeler = head + new Vector3(side * .068f, .108f, .024f);
                     Vector3 elbow = head + new Vector3(side * .112f, .153f, .051f);
                     Vector3 tip = head + new Vector3(side * (.161f + sway), .186f, .062f - 1.1f * bob);
                     AddSegment(feeler, elbow, .016f, joints);
                     AddSegment(elbow, tip, .014f, joints);
-                    AddPart(tip, Vector3.one * .022f, Quaternion.identity, body, 8, 6);
+                    AddPart(tip, Vector3.one * .022f, Quaternion.identity, body, 7, 5);
 
                     for (int leg = 0; leg < 3; leg++)
                         AddLeg(side, leg, cycle, walking, joints, legs);
@@ -108,9 +107,12 @@ namespace SaucerAnts
                 Vector3 foot = new(.50f + side * (stance - lift * .45f),
                     .483f + rank * .145f + stride, .024f + lift);
                 AddSegment(hip, knee, .029f, joint);
-                AddPart(knee, Vector3.one * .026f, Quaternion.identity, joint, 8, 5);
+                AddPart(knee, Vector3.one * .026f, Quaternion.identity, joint, 7, 4);
                 AddSegment(knee, foot, .023f, lowerLeg);
             }
+
+            // Alpha carries gloss; values over two identify the parts that use the selected shell color.
+            private static Color TintedSurface(float shade, float gloss) => new(shade, shade, shade, 2 + gloss);
 
             private void AddPart(Vector3 point, Vector3 radius, Quaternion rotation, Color color, int sides, int rings)
             {
@@ -122,7 +124,7 @@ namespace SaucerAnts
             {
                 Vector3 direction = end - start;
                 AddPart((start + end) * .5f, new Vector3(radius, direction.magnitude * .5f + radius * .45f, radius),
-                    Quaternion.FromToRotation(Vector3.up, direction), color, 8, 5);
+                    Quaternion.FromToRotation(Vector3.up, direction), color, 7, 4);
             }
         }
     }

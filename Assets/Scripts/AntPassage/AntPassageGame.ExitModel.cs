@@ -213,7 +213,9 @@ namespace SaucerAnts
                         if (ring == rings.Length - 1) continue;
                         int a = first + ring * sides + side;
                         int b = first + ring * sides + (side + 1) % sides;
-                        AddQuad(a, b, a + sides, b + sides);
+                        // The shaft floor ends in one triangle per side. Keep its per-side normal for shading.
+                        if (rings[ring + 1].Radius == 0) AddTriangle(a, a + sides, b);
+                        else AddQuad(a, b, a + sides, b + sides);
                     }
                 }
             }

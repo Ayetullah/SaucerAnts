@@ -8,6 +8,7 @@ Shader "SaucerAnts/Toony Ant Shell"
         _SColor ("Shadow tint", Color) = (0.35, 0.32, 0.39, 1)
         [HDR] _HColor ("Highlight tint", Color) = (1.08, 1.06, 1.02, 1)
         _Gloss ("Gloss", Range(0, 1)) = 0.46
+        [HideInInspector] _PoseTint ("Pose tint", Vector) = (1, 1, 1, 1)
     }
 
     SubShader
@@ -24,6 +25,7 @@ Shader "SaucerAnts/Toony Ant Shell"
             sampler2D _Ramp;
             half _RampOffset, _RampScale, _Gloss;
             half4 _SColor, _HColor;
+            half4 _PoseTint;
 
             struct Vertex
             {
@@ -52,7 +54,10 @@ Shader "SaucerAnts/Toony Ant Shell"
                 Varyings output;
                 output.position = UnityObjectToClipPos(input.position);
                 output.normal = input.normal;
-                output.color = input.color;
+                // Only shell parts use the palette. The eyes retain their authored colors.
+                half usePalette = step(2.0h, input.color.a);
+                output.color = half4(input.color.rgb * lerp(1.0h, _PoseTint.rgb, usePalette),
+                    input.color.a - 2.0h * usePalette);
                 return output;
             }
 
