@@ -26,7 +26,8 @@ namespace SaucerAnts
             BackButton = new(24, 27, 116, 42),
             LevelsLivesButton = new(269, 26, 59, 44),
             PreviousPageButton = new(24, 732, 120, 43), NextPageButton = new(246, 732, 120, 43),
-            ResultPrimary = new(46, 468, 298, 53), ResultClose = new(302, 242, 44, 44),
+            ResultPrimary = new(46, 468, 298, 53), CompactWinPrimary = new(46, 440, 298, 53),
+            ResultClose = new(302, 242, 44, 44),
             ResultContinue = new(46, 461, 298, 53), ResultRetry = new(46, 528, 298, 48),
             FinalePrimary = new(45, 702, 300, 49), FinaleClose = new(302, 593, 44, 44);
         private GameView view;
@@ -55,6 +56,8 @@ namespace SaucerAnts
             pendingCoinReward * CoinsArrived(coinFlightElapsed) / CoinFlightCount;
         private float ResultIntro => WonLevel ? WinBeatDuration : 0;
         private bool ResultButtonsReady => !FinalLevelWon && !CoinFlightActive && resultTime >= ResultIntro + ResultRevealTime;
+        private bool CompactWinResult => WonLevel && !FinalLevelWon && pendingCoinReward == 0;
+        private Rect ResultPrimaryButton => CompactWinResult ? CompactWinPrimary : ResultPrimary;
         private bool ResultCanClose => !WonLevel && ResultButtonsReady;
         private bool HasContinueOffer => !WonLevel && puzzle.CanOpenExtraBay;
         private int ExtraBayCoinShortfall => Mathf.Max(0, ContinuePrice - CoinBalance);
@@ -335,7 +338,7 @@ namespace SaucerAnts
             if (puzzle.Result != Outcome.Playing && ResultButtonsReady)
             {
                 if (HasContinueOffer && ExtraBayCoinShortfall == 0 && Hit(ResultContinue, first, last)) ContinueWithExtraBay();
-                else if (Hit(HasContinueOffer ? ResultRetry : ResultPrimary, first, last)) AcceptResult();
+                else if (Hit(HasContinueOffer ? ResultRetry : ResultPrimaryButton, first, last)) AcceptResult();
                 else if (ResultCanClose && Hit(ResultClose, first, last)) EndFailedAttempt(false);
             }
             return true;
@@ -689,7 +692,7 @@ namespace SaucerAnts
             float offset = Mathf.Lerp(21, 0, enter);
             bool extraBay = HasContinueOffer;
             int coinsNeeded = extraBay ? ExtraBayCoinShortfall : 0;
-            Rect card = new(24, 226, 342, FinalLevelWon ? 261 : extraBay ? 372 : 328);
+            Rect card = new(24, 226, 342, FinalLevelWon ? 261 : extraBay ? 372 : CompactWinResult ? 300 : 328);
             Matrix4x4 previous = GUI.matrix;
             GUI.matrix = previous * Matrix4x4.Translate(new Vector3(0, offset, 0));
             Color badge = won ? Hex(0xF6D89C) : Hex(0xF4D7CE);
@@ -712,12 +715,13 @@ namespace SaucerAnts
             bool overflow = puzzle.Result == Outcome.Overflow;
             string title = won ? "Level complete" : overflow ? "Out of space" : "No path available";
             Label(new Rect(36, 353, 318, 64), title, WithAlpha(Panel, reveal), 29, true, TextAnchor.MiddleCenter);
-            string detail = won ? "Tiles cleared"
-                : !overflow ? "The remaining ants can't reach a matching exit."
-                : AllWaitingBaysOccupied() ? "All waiting bays are occupied." : "The matching waiting bay is full.";
-            Rect detailRect = pendingCoinReward > 0 ? new Rect(47, 413, 296, 24) : new Rect(47, 417, 296, 32);
-            Label(detailRect, detail, WithAlpha(Hex(0xD8E4DE), reveal),
-                14, false, TextAnchor.MiddleCenter, true);
+            if (!won)
+            {
+                string detail = !overflow ? "The remaining ants can't reach a matching exit."
+                    : AllWaitingBaysOccupied() ? "All waiting bays are occupied." : "The matching waiting bay is full.";
+                Label(new Rect(47, 417, 296, 32), detail, WithAlpha(Hex(0xD8E4DE), reveal),
+                    14, false, TextAnchor.MiddleCenter, true);
+            }
             if (pendingCoinReward > 0) DrawCoinReward(reveal);
             string retry = CostsLife ? "Try again · −1 life" : "Try again";
             if (extraBay)
@@ -736,7 +740,7 @@ namespace SaucerAnts
             else if (!FinalLevelWon)
             {
                 string primary = !won ? retry : CampaignComplete && puzzle.Level + 1 == LevelCount ? "View levels" : "Next level";
-                DrawOutcomeButton(ResultPrimary, primary, true, reveal);
+                DrawOutcomeButton(ResultPrimaryButton, primary, true, reveal);
             }
             if (!won) DrawCloseButton(ResultClose, reveal);
             GUI.matrix = previous;
