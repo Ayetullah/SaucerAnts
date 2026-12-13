@@ -113,9 +113,8 @@ namespace SaucerAnts
             bool noRoom = exitCues[deniedExit] == ExitCue.NoRoom;
             Color fill = noRoom ? Hex(0xFFF0D1) : Hex(0xFBE9DF);
             Color ink = noRoom ? Hex(0x75491D) : Hex(0x803D2D);
-            Rect hint = new(162 + (1 - alpha) * 5, ArenaTop + 6, 205, 24);
-            Box(hint, WithAlpha(fill, alpha), WithAlpha(Color.Lerp(ink, fill, .55f), alpha), 12);
-            Label(hint, text, WithAlpha(ink, alpha), 13, true, TextAnchor.MiddleCenter);
+            DrawBoardHint(text, WithAlpha(fill, alpha), WithAlpha(Color.Lerp(ink, fill, .55f), alpha),
+                WithAlpha(ink, alpha), 13, (1 - alpha) * 5);
             return true;
         }
 
@@ -149,10 +148,29 @@ namespace SaucerAnts
                 ObstacleKind.Frozen => remaining == 1 ? "Send 1 adjacent ant to thaw" : $"Send {remaining} adjacent ants to thaw",
                 _ => "Use the exit with the key"
             };
-            Rect hint = new(148, ArenaTop + 6, 219, 24);
-            Box(hint, Hex(0xF2F1E6), Hex(0xC8C9B6), 12);
-            Label(hint, text, Navy, 12, true, TextAnchor.MiddleCenter);
+            DrawBoardHint(text, Hex(0xF2F1E6), Hex(0xC8C9B6), Navy, 12);
             return true;
+        }
+
+        private void DrawBoardHint(string text, Color fill, Color edge, Color ink, int fontSize, float slide = 0)
+        {
+            const float arenaInset = 11, horizontalPadding = 12, minHeight = 24;
+            var content = new GUIContent(text);
+            type.fontSize = fontSize;
+            type.fontStyle = FontStyle.Bold;
+            type.alignment = TextAnchor.MiddleCenter;
+            type.normal.textColor = ink;
+            type.wordWrap = false;
+
+            float textWidth = Mathf.Ceil(type.CalcSize(content).x) + 2;
+            float maxTextWidth = ArenaPanel.width - 2 * (arenaInset + horizontalPadding);
+            float innerWidth = Mathf.Min(textWidth, maxTextWidth);
+            type.wordWrap = textWidth > maxTextWidth;
+            float height = type.wordWrap ? Mathf.Max(minHeight, Mathf.Ceil(type.CalcHeight(content, innerWidth)) + 8) : minHeight;
+            float width = innerWidth + 2 * horizontalPadding;
+            Rect hint = new(ArenaPanel.xMax - arenaInset - width + slide, ArenaTop + 6, width, height);
+            Box(hint, fill, edge, 12);
+            GUI.Label(new Rect(hint.x + horizontalPadding, hint.y, innerWidth, height), content, type);
         }
 
         private void CaptureObstacleState()
