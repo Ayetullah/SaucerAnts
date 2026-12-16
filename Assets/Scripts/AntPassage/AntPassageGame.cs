@@ -193,6 +193,7 @@ namespace SaucerAnts
         private bool ChooseExit(int exit)
         {
             if (exit < 0 || exit >= ExitCount) return false;
+            int lastFreeBay = LastFreeWaitingBay();
             CaptureObstacleState();
             Dispatch dispatch = puzzle.Send(exit);
             if (dispatch == null)
@@ -202,6 +203,7 @@ namespace SaucerAnts
                 PlayBoardTone(BoardTone.Denied);
                 return false;
             }
+            if (dispatch.Arrivals[0].Slot == lastFreeBay) lastBayReservedAt = animationTime;
             ShowOpenedObstacles();
             EnsureFigure(puzzle.Level);
             float earliestJump = 0;
@@ -270,7 +272,7 @@ namespace SaucerAnts
             DrawFlights();
             DrawGrainWalks();
             DrawDeliveryHulls();
-            if (!DrawExitDenialHint() && !DrawObstacleHint()) DrawBoardGuide(guideExit);
+            if (!DrawExitDenialHint() && !DrawBayPressureHint() && !DrawObstacleHint()) DrawBoardGuide(guideExit);
         }
 
         private int SelectedExit()
@@ -470,9 +472,9 @@ namespace SaucerAnts
         private const string DisplayAntColors = AntColors + "A";
         private static readonly Color[] MatchColors =
         {
-            Hex(0xEE7734), Hex(0x56B9F2), Hex(0x79CB3B), Hex(0xDC3A52), Hex(0x985BD9),
-            Hex(0x44D8BF), Hex(0xEEC743), Hex(0x19644A), Hex(0x4B4A57), Hex(0xF5E6AE),
-            Hex(0x303E9F), Hex(0x8B5339), Hex(0xF498B6), Hex(0xF5F5F1)
+            Hex(0xEE7734), Hex(0x367FE3), Hex(0x98D539), Hex(0xD6293A), Hex(0x985BD9),
+            Hex(0x32DBC3), Hex(0xEEC743), Hex(0x18583F), Hex(0x4B4A57), Hex(0xF5E6AE),
+            Hex(0x303E9F), Hex(0x8B5339), Hex(0xF6A8DC), Hex(0xF5F5F1)
         };
         private char DisplayAntColor(char color) => puzzle.Definition.DisplayColor(color);
         private Color DisplayInk(char color) => Ink(DisplayAntColor(color));

@@ -11,6 +11,7 @@ namespace SaucerAnts
         private const float ExitCueDuration = .42f;
         private const float ExitRingDuration = .33f;
         private const float ExitDenialHintDuration = 1.42f;
+        private const float BayPressureDuration = 1.8f;
         private readonly ExitCue[] exitCues = new ExitCue[AntColors.Length];
         private readonly float[] exitCueTimes = new float[AntColors.Length];
         private readonly int[] exitCueTrays = new int[AntColors.Length];
@@ -19,6 +20,7 @@ namespace SaucerAnts
         private static readonly Color LockSilver = Hex(0xBBC5CE);
         private static readonly Color LockGlint = Hex(0xF2F7FC);
         private int deniedExit = -1;
+        private float lastBayReservedAt;
         private readonly bool[] obstacleWasActive = new bool[Columns * Rows];
         private readonly float[] obstacleOpenedAt = new float[Columns * Rows];
         private BoardObstacle inspectedObstacle;
@@ -30,6 +32,7 @@ namespace SaucerAnts
             Array.Clear(exitCueTimes, 0, exitCueTimes.Length);
             Array.Clear(exitCueTrays, 0, exitCueTrays.Length);
             deniedExit = -1;
+            lastBayReservedAt = float.NegativeInfinity;
             Array.Fill(obstacleOpenedAt, float.NegativeInfinity);
             inspectedObstacle = default;
         }
@@ -263,8 +266,35 @@ namespace SaucerAnts
 
         private Color BayAccent(char color) => Color.Lerp(DisplayInk(color), Navy, .36f);
 
+        private int LastFreeWaitingBay()
+        {
+            int last = -1;
+            for (int slot = 0; slot < puzzle.WaitingSlotCount; slot++)
+            {
+                if (puzzle.SlotColor(slot) != Empty) continue;
+                if (last >= 0) return -1;
+                last = slot;
+            }
+            return last;
+        }
+
+        private float BayPressureAlpha => !AllWaitingBaysOccupied() ? 0 :
+            1 - Ease((animationTime - lastBayReservedAt - (BayPressureDuration - .35f)) / .35f);
+
+        private bool DrawBayPressureHint()
+        {
+            if (!CanUseBoard) return false;
+            float alpha = BayPressureAlpha;
+            if (alpha <= 0) return false;
+            DrawBoardHint("Last bay reserved", WithAlpha(Hex(0xFFF0D1), alpha),
+                WithAlpha(Hex(0xCB984F), alpha), WithAlpha(Hex(0x75491D), alpha), 13);
+            return true;
+        }
+
         private void DrawTrayCues()
         {
+            int lastFreeBay = LastFreeWaitingBay();
+            float pressure = BayPressureAlpha;
             for (int slot = 0; slot < puzzle.WaitingSlotCount; slot++)
             {
                 int remaining = puzzle.FreeWaitingSpace(slot);
@@ -277,10 +307,11 @@ namespace SaucerAnts
                         if (age < ExitDenialHintDuration && puzzle.FreeWaitingSpace(puzzle.WaitingSlot(exit)) == 0)
                             denied = Mathf.Max(denied, 1 - Ease(age / ExitDenialHintDuration));
                     }
-                float emphasis = Mathf.Max(full * .55f, denied);
+                float warning = slot == lastFreeBay ? .74f : pressure * .92f;
+                float emphasis = Mathf.Max(full * .55f, Mathf.Max(denied, warning));
                 if (emphasis <= 0) continue;
                 Rect tray = ActiveFormationTray(slot);
-                Color edge = Color.Lerp(TrayCueInk, Hex(0xA66E2D), denied);
+                Color edge = Color.Lerp(TrayCueInk, Hex(0xA66E2D), Mathf.Max(denied, warning));
                 Stroke(Centered(tray.center, tray.width + 3, tray.height + 3),
                     WithAlpha(edge, emphasis), FormationTrayRadius + 1.5f);
             }

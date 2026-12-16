@@ -111,15 +111,16 @@ namespace SaucerAnts
             // A single visible craft can serve two overlapping deliveries into the same bay.
             foreach (DispatchMotion flight in flights)
             {
-                if (flight.Slot != scene.Slot || !flight.ShipVisible) continue;
+                if (flight.Slot != scene.Slot || flight.Color != scene.Color || !flight.ShipVisible) continue;
                 beamPower = Mathf.Max(beamPower, flight.BeamPowerAt(flight.Elapsed));
                 dropPulse = Mathf.Max(dropPulse, flight.DropPulseAt(flight.Elapsed));
             }
             float alpha = scene.ShipOpacity;
             float size = scene.ShipDrawScale;
             Vector2 ship = scene.ShipPosition;
-            if (hull) DrawShipHull(ship, scene.Color, alpha, size, beamPower, dropPulse);
-            else DrawShipBeam(ship, alpha, size, beamPower, scene.Elapsed - scene.ShipParked, dropPulse);
+            Color antColor = DisplayInk(scene.Color);
+            if (hull) DrawShipHull(ship, antColor, alpha, size, beamPower, dropPulse);
+            else DrawShipBeam(ship, antColor, alpha, size, beamPower, scene.Elapsed - scene.ShipParked, dropPulse);
         }
 
         private void DrawFlightShadow(DispatchMotion scene)
@@ -457,22 +458,16 @@ namespace SaucerAnts
             }
         }
 
-        private void DrawShip(Vector2 point, char color, float alpha, float size, float beamPower, float beamTime, float dropPulse)
-        {
-            DrawShipBeam(point, alpha, size, beamPower, beamTime, dropPulse);
-            DrawShipHull(point, color, alpha, size, beamPower, dropPulse);
-        }
-
-        private void DrawShipBeam(Vector2 point, float alpha, float size, float beamPower, float beamTime, float dropPulse)
+        private void DrawShipBeam(Vector2 point, Color antColor, float alpha, float size, float beamPower, float beamTime, float dropPulse)
         {
             if (beamPower <= 0) return;
             Matrix4x4 original = GUI.matrix;
             GUI.matrix = original * Matrix4x4.TRS(point * (1 - size), Quaternion.identity, new Vector3(size, size, 1));
-            DrawDeliveryBeam(point + new Vector2(0, DeliveryPortOffset), beamTime, beamPower, dropPulse, alpha);
+            DrawDeliveryBeam(point + new Vector2(0, DeliveryPortOffset), antColor, beamTime, beamPower, dropPulse, alpha);
             GUI.matrix = original;
         }
 
-        private void DrawShipHull(Vector2 point, char color, float alpha, float size, float beamPower, float dropPulse)
+        private void DrawShipHull(Vector2 point, Color antColor, float alpha, float size, float beamPower, float dropPulse)
         {
             Matrix4x4 original = GUI.matrix;
             GUI.matrix = original * Matrix4x4.TRS(point * (1 - size), Quaternion.identity, new Vector3(size, size, 1));
@@ -484,13 +479,12 @@ namespace SaucerAnts
             PanelRect(Centered(point + new Vector2(0, DeliveryPortOffset), 14, 5), port, 3);
             if (beamPower > 0)
             {
-                Color light = Color.Lerp(Hex(0x75D8F3), Hex(0xDBFCFF), dropPulse);
+                Color light = Color.Lerp(antColor, Color.white, Mathf.Lerp(.26f, .68f, dropPulse));
                 light.a = alpha * beamPower;
                 PanelRect(Centered(point + new Vector2(0, DeliveryPortOffset), 10, 2.5f), light, 2);
             }
 
-            Color marker = DisplayInk(color);
-            marker.a = alpha;
+            Color marker = WithAlpha(antColor, alpha);
             for (int light = -2; light <= 2; light++)
             {
                 if (light == 0) continue;
@@ -503,29 +497,30 @@ namespace SaucerAnts
             GUI.matrix = original;
         }
 
-        private void DrawDeliveryBeam(Vector2 port, float time, float power, float pulse, float alpha)
+        private void DrawDeliveryBeam(Vector2 port, Color antColor, float time, float power, float pulse, float alpha)
         {
             float width = Mathf.Lerp(15, 46, power) + pulse * 3;
             float length = Mathf.Lerp(5, 44, power);
             float visibility = alpha * power;
-            Texture(new Rect(port.x - width * .5f, port.y, width, length), beam,
-                visibility * (.54f + pulse * .36f));
+            if (beam != null)
+                GUI.DrawTexture(new Rect(port.x - width * .5f, port.y, width, length), beam,
+                    ScaleMode.StretchToFill, true, 0, WithAlpha(antColor, visibility * (.54f + pulse * .36f)), 0, 0);
 
+            Color ripple = Color.Lerp(antColor, Color.white, .29f);
             for (int band = 0; band < 3; band++)
             {
                 float row = Mathf.Repeat(time * 3.4f + band / 3f, 1);
                 float fade = Mathf.Sin(row * Mathf.PI);
                 float span = Mathf.Lerp(.24f, .98f, row) * width * .76f;
-                Color ripple = Hex(0xA6EBFF);
                 ripple.a = visibility * fade * (.31f + pulse * .23f);
                 PanelRect(Centered(port + new Vector2(0, row * length), span, 1.3f), ripple, .65f);
             }
 
+            Color glimmer = Color.Lerp(antColor, Color.white, .62f);
             for (int spark = 0; spark < 5; spark++)
             {
                 float row = Mathf.Repeat(time * (2.1f + spark * .13f) + spark * .29f, 1);
                 float sideways = Mathf.Sin(spark * 2.4f + time * 5) * Mathf.Lerp(.085f, .36f, row) * width;
-                Color glimmer = Hex(0xE4FAFF);
                 glimmer.a = visibility * Mathf.Sin(row * Mathf.PI) * .62f;
                 PanelRect(Centered(port + new Vector2(sideways, row * length), 1.6f, 1.6f), glimmer, .8f);
             }
@@ -587,7 +582,7 @@ namespace SaucerAnts
             {
                 float width = Mathf.Lerp(.49f, .12f, y);
                 float softness = Mathf.SmoothStep(0, 1, (width - Mathf.Abs(x - .5f)) * 12);
-                return new Color(.29f, .83f, 1, softness * Mathf.Sqrt(y) * .6f);
+                return WithAlpha(Color.white, softness * Mathf.Sqrt(y) * .6f);
             });
 
             PrepareAntPoses();

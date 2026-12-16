@@ -717,10 +717,14 @@ namespace SaucerAnts
             Label(new Rect(36, 353, 318, 64), title, WithAlpha(Panel, reveal), 29, true, TextAnchor.MiddleCenter);
             if (!won)
             {
-                string detail = !overflow ? "The remaining ants can't reach a matching exit."
+                string detail = !overflow ? "No matching exit is reachable."
                     : AllWaitingBaysOccupied() ? "All waiting bays are occupied." : "The matching waiting bay is full.";
-                Label(new Rect(47, 417, 296, 32), detail, WithAlpha(Hex(0xD8E4DE), reveal),
+                Rect detailFrame = new(47, 417, 296, CostsLife ? 20 : 32);
+                Label(detailFrame, detail, WithAlpha(Hex(0xD8E4DE), reveal),
                     14, false, TextAnchor.MiddleCenter, true);
+                if (CostsLife)
+                    Label(new Rect(47, 437, 296, 19), "Closing costs 1 life.", WithAlpha(WarmGold, reveal),
+                        13, true, TextAnchor.MiddleCenter);
             }
             if (pendingCoinReward > 0) DrawCoinReward(reveal);
             string retry = CostsLife ? "Try again · −1 life" : "Try again";
